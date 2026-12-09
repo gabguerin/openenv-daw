@@ -383,5 +383,5 @@ def test_manifest_keeps_non_commercial_data_out_of_the_distribution():
     assert cfg["sources"]["groove"]["redistribute"] is True
     assert cfg["sources"]["emopia_plus"]["redistribute"] is False
     assert cfg["sources"]["pop909"]["redistribute"] is False
-    gitignore = (Path(__file__).parents[3] / ".gitignore").read_text()
+    gitignore = (Path(__file__).parents[1] / ".gitignore").read_text()
     assert "outputs" in gitignore
