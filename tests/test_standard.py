@@ -18,11 +18,11 @@ def test_task_api_routes():
     splits = [s["name"] for s in client.get("/openenv_daw/splits").json()]
     assert splits == ["train", "heldout"]
     n = client.post("/openenv_daw/num_tasks", json={"split": "heldout"}).json()["num_tasks"]
-    assert n == 242
+    assert n == 320
     body = {"split": "heldout", "start": 0, "stop": 3}
     tasks = client.post("/openenv_daw/task_range", json=body).json()["tasks"]
     assert len(tasks) == 3 and tasks[0]["intent"]
-    bad = client.post("/openenv_daw/task", json={"split": "heldout", "index": 242})
+    bad = client.post("/openenv_daw/task", json={"split": "heldout", "index": 320})
     assert bad.status_code == 400
 
 

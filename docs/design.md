@@ -53,7 +53,7 @@ Seeded families: `session_setup`, `melody_in_key`, `four_on_floor_beat`, `reverb
 (feasible requests that sound impossible) and about 10% infeasible requests
 (`submit("blocked")`). Tasks carry difficulty tags `L1` to `L3` and an oracle solution.
 
-Train tasks are generated from seeds. `server/tasks/heldout.jsonl` (242 tasks) is the held-out set
+Train tasks are generated from seeds. `server/tasks/heldout.jsonl` (305 tasks) is the held-out set
 and uses unseen templates and slot values. Rebuild it with `scripts/build_heldout.py`.
 
 ## Scoring

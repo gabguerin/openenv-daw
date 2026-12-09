@@ -190,7 +190,7 @@ melody_in_key:
              "A minor", "E minor", "B minor", "F# minor", "C# minor", "G# minor", "Eb minor", "Bb minor", "F minor", "C minor", "G minor", "D minor"]
       heldout: ["C major", "G major", "D major", "A major", "E major", "B major", "F# major", "Db major", "Ab major", "Eb major", "Bb major", "F major",
              "A minor", "E minor", "B minor", "F# minor", "C# minor", "G# minor", "Eb minor", "Bb minor", "F minor", "C minor", "G minor", "D minor"]
-    bars: {train: [1, 2, 4], heldout: [3, 8]}
+    bars: {train: [1, 2, 4, 6, 8], heldout: [3, 8]}
     track: {train: [Lead, Melody, Synth, Keys], heldout: [Arp, Topline, Pluck]}
   templates:
     - {id: t1, split: train, text: "Create a MIDI track called {track} with a simple_synth and write a {bars}-bar melody in {key}. Keep every note between MIDI pitches 48 and 84, and start the clip at bar 1."}
@@ -285,3 +285,85 @@ session_setup:
     - {id: t4, split: train, text: "Set up a new session: {bpm} BPM, {ts}, with MIDI tracks {names}."}
     - {id: h1, split: heldout, text: "Please change the tempo to {bpm} and add one MIDI track each for {names}."}
     - {id: h2, split: heldout, text: "Switch the time signature to {ts} and set {bpm} beats per minute."}
+
+style_clip:
+  weight: 0.08
+  slots:
+    style:
+      train: [lofi_chords, jazz_chords, ambient_pad, deep_house_bass, techno_bass, synthwave_arp, melody_pop, trap_drums, boom_bap_drums, funk_drums]
+      heldout: [lofi_chords, jazz_chords, ambient_pad, deep_house_bass, techno_bass, synthwave_arp, melody_pop, trap_drums, boom_bap_drums, funk_drums]
+    key:
+      train: ["F minor", "C minor", "A minor", "D minor", "G minor", "Bb major", "Eb major", "C major"]
+      heldout: ["E minor", "B minor", "Ab major", "Db major", "G major", "F# minor"]
+    bars: {train: [4], heldout: [4]}
+  templates:
+    - {id: t1, split: train, text: "Give me a {mood} {style_desc} loop on a track called {track} ({spec_desc}, {bars} bars, {bpm} BPM) using a matching preset."}
+    - {id: t2, split: train, text: "Set the tempo to {bpm} BPM and build a {bars}-bar {mood} {style_desc} clip on a new MIDI track named {track} ({spec_desc}) with a fitting instrument preset."}
+    - {id: t3, split: train, text: "Lay down a {mood} {style_desc} idea ({spec_desc}, {bpm} BPM, {bars} bars) on a MIDI track called {track}, loading an appropriate sound first."}
+    - {id: h1, split: heldout, text: "Create a {bars}-bar {mood} {style_desc} groove on track {track} at {bpm} BPM ({spec_desc}) with a suitable instrument preset."}
+    - {id: h2, split: heldout, text: "At {bpm} BPM, add a MIDI track named {track} with a fitting preset and write a {bars}-bar {mood} {style_desc} clip ({spec_desc})."}
+
+# --- vague mood and style requests ------------------------------------------------------------
+# {vibe} comes from the style or emotion's `words` in mood_profiles.yaml (train and heldout words
+# are disjoint). `split` is a technical slot: it tells the generator which vocabulary to draw.
+
+vague_beat:
+  weight: 0.06
+  slots:
+    split: {train: [train], heldout: [heldout]}
+    style:
+      train: [lofi_hiphop, funk_soul, house_dance, rock_pop, jazz_chill, cinematic_ambient]
+      heldout: [lofi_hiphop, funk_soul, house_dance, rock_pop, jazz_chill, cinematic_ambient]
+    bars: {train: [4, 8], heldout: [4, 8]}
+  templates:
+    - {id: t1, split: train, text: "Make me a {vibe} beat, {bars} bars long."}
+    - {id: t2, split: train, text: "I need a {vibe} drum groove: {bars} bars, from the start of the project. Choose the tempo and the kit yourself."}
+    - {id: t3, split: train, text: "Put down a {vibe} beat for {bars} bars."}
+    - {id: h1, split: heldout, text: "Can you throw together {bars} bars of {vibe} drums? Start at bar 1."}
+    - {id: h2, split: heldout, text: "Give me something {vibe} on drums: a {bars}-bar loop, tempo and sound up to you."}
+
+vague_tonal:
+  weight: 0.06
+  slots:
+    split: {train: [train], heldout: [heldout]}
+    emotion:
+      train: [bright_upbeat, dark_tense, melancholic_sad, warm_calm]
+      heldout: [bright_upbeat, dark_tense, melancholic_sad, warm_calm]
+    bars: {train: [4, 8], heldout: [4, 8]}
+  templates:
+    - {id: t1, split: train, text: "Write me something {vibe}: {bars} bars of melody and chords on a synth, from the start of the project. Pick the tempo, key and sound yourself."}
+    - {id: t2, split: train, text: "I want a {vibe} musical idea, {bars} bars: a tune with chords underneath."}
+    - {id: t3, split: train, text: "Compose {bars} bars that sound {vibe}, with a melody and a harmony part."}
+    - {id: h1, split: heldout, text: "Can you give me {bars} bars of music that feels {vibe}? A tune and some chords; the rest is up to you."}
+    - {id: h2, split: heldout, text: "Sketch a {vibe} theme in {bars} bars with chords behind it, starting at bar 1."}
+
+vague_sketch:
+  weight: 0.05
+  slots:
+    split: {train: [train], heldout: [heldout]}
+    style:
+      train: [lofi_hiphop, funk_soul, house_dance, rock_pop, jazz_chill, cinematic_ambient]
+      heldout: [lofi_hiphop, funk_soul, house_dance, rock_pop, jazz_chill, cinematic_ambient]
+    bars: {train: [4, 8], heldout: [4, 8]}
+  templates:
+    - {id: t1, split: train, text: "Sketch a {vibe} idea in {bars} bars with drums, bass and chords. You choose the tempo, the key and the sounds."}
+    - {id: t2, split: train, text: "Give me a {vibe} loop of {bars} bars: a beat, a bass line and a chord part."}
+    - {id: h1, split: heldout, text: "Rough out a {vibe} groove, {bars} bars, with a drum track, a bass track and a chord track."}
+    - {id: h2, split: heldout, text: "I'd like a {vibe} backing loop ({bars} bars): drums, bass and chords, from bar 1."}
+
+accompany_clip:
+  weight: 0.05
+  # The project starts with a tune on {track} (a human clip when the local bank is present).
+  slots:
+    split: {train: [train], heldout: [heldout]}
+    style:
+      train: [lofi_hiphop, funk_soul, house_dance, rock_pop, jazz_chill, cinematic_ambient]
+      heldout: [lofi_hiphop, funk_soul, house_dance, rock_pop, jazz_chill, cinematic_ambient]
+    bars: {train: [4, 8], heldout: [4, 8]}
+    part: {train: [drums, bass, chords], heldout: [drums, bass, chords]}
+    track: {train: [Melody, Lead, Tune], heldout: [Topline, Hook]}
+  templates:
+    - {id: t1, split: train, text: "The project has a tune on {track}. Add {part_text} that fits it, in a {vibe} style. Leave the tune as it is."}
+    - {id: t2, split: train, text: "Write {part_text} to go with the {track} clip, with a {vibe} feel. Do not change the {track} notes."}
+    - {id: h1, split: heldout, text: "There is a tune on {track}; give it {part_text} with a {vibe} feel and leave the tune alone."}
+    - {id: h2, split: heldout, text: "Back up the {track} clip with {part_text}, {vibe} style, keeping the {track} notes as they are."}

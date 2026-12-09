@@ -20,10 +20,24 @@ if TYPE_CHECKING:  # httpx is only needed by ``next_call`` (the browser bundle h
 HF_ROUTER_URL = "https://router.huggingface.co/v1"
 DEFAULT_LOCAL_URL = "http://127.0.0.1:8080/v1"
 DEFAULT_LOCAL_MODEL = "default_model"
-DEFAULT_SPACE_MODEL = "gabguerin/openenv-daw-lfm3-1.7b-sft"
+DEFAULT_SPACE_MODEL = "gabguerin/openenv-daw-qwen35-4b-sft-r0"
+SPACE_MODEL_CHOICES = (
+    "gabguerin/openenv-daw-qwen35-4b-sft-r0",
+    "gabguerin/openenv-daw-lfm3-1.7b-sft",
+    "Qwen/Qwen3-32B",
+    "Qwen/Qwen2.5-72B-Instruct",
+    "meta-llama/Llama-3.3-70B-Instruct",
+    "deepseek-ai/DeepSeek-V3-0324",
+)
 DEFAULT_MAX_TOKENS = 4096
 
 _TOOL_CALL_TAG = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
+_XML_TOOL_CALL_TAG = re.compile(
+    r"<tool_call>\s*<function=([^\s>]+)>\s*(.*?)\s*</function>\s*</tool_call>",
+    re.DOTALL,
+)
+_XML_PARAM_TAG = re.compile(r"<parameter=([^\s>]+)>\s*(.*?)\s*</parameter>", re.DOTALL)
+_THINK_TAG = re.compile(r"<think>(.*?)</think>", re.DOTALL)
 _CODE_FENCE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 
 
@@ -59,6 +73,7 @@ class ModelReply:
     tool: str | None = None
     args: dict[str, Any] = field(default_factory=dict)
     text: str = ""
+    thinking: str = ""
     raw: dict[str, Any] | None = None
     error: str | None = None
 
@@ -137,6 +152,74 @@ def build_messages(intent: str, step_log: list[dict[str, Any]]) -> list[dict[str
     return messages
 
 
+def build_sandbox_messages(turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Build multi-turn chat messages for free-form sandbox testing.
+
+    Each turn is ``{"prompt": str, "steps": list[dict]}`` where ``steps`` has the same shape as
+    ``Episode.step_log``.
+    """
+    messages: list[dict[str, Any]] = [{"role": "system", "content": load_instructions()}]
+    call_idx = 0
+    for turn in turns:
+        messages.append({"role": "user", "content": turn["prompt"]})
+        for entry in turn.get("steps", ()):
+            call_idx += 1
+            call_id = f"call_{call_idx}"
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": call_id,
+                            "type": "function",
+                            "function": {
+                                "name": entry["tool"],
+                                "arguments": json.dumps(entry.get("arguments") or {}),
+                            },
+                        }
+                    ],
+                }
+            )
+            payload = (
+                entry["result"]
+                if entry.get("result") is not None
+                else {"ok": False, "error": entry.get("error")}
+            )
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "content": json.dumps(payload),
+                }
+            )
+    return messages
+
+
+def _extract_thinking(text: str) -> tuple[str, str]:
+    """Strip ``<think>...</think>`` blocks and return ``(cleaned_text, thinking)``."""
+    thoughts: list[str] = []
+
+    def _collect(m: re.Match[str]) -> str:
+        block = m.group(1).strip()
+        if block:
+            thoughts.append(block)
+        return ""
+
+    cleaned = _THINK_TAG.sub(_collect, text).strip()
+    return cleaned, "\n\n".join(thoughts)
+
+
+def _coerce_xml_value(raw: str) -> Any:
+    val = raw.strip()
+    if not val:
+        return ""
+    try:
+        return json.loads(val)
+    except ValueError:
+        return val
+
+
 def _parse_args(raw_args: Any) -> tuple[dict[str, Any] | None, str | None]:
     if raw_args is None or raw_args == "":
         return {}, None
@@ -154,7 +237,15 @@ def _parse_args(raw_args: Any) -> tuple[dict[str, Any] | None, str | None]:
 
 
 def _extract_text_tool_call(text: str) -> tuple[str | None, dict[str, Any], str, str | None]:
-    """Fallback parser for servers that emit ``<tool_call>{...}</tool_call>`` or bare JSON."""
+    """Fallback parser for ``<tool_call>{...}</tool_call>``, Qwen3.5 XML tool calls, or JSON."""
+    xm = _XML_TOOL_CALL_TAG.search(text)
+    if xm:
+        fn_name = xm.group(1).strip()
+        body = xm.group(2)
+        args = {m.group(1).strip(): _coerce_xml_value(m.group(2)) for m in _XML_PARAM_TAG.finditer(body)}
+        remaining = (text[: xm.start()] + text[xm.end() :]).strip()
+        return fn_name, args, remaining, None
+
     candidates: list[tuple[str, tuple[int, int]]] = []
     m = _TOOL_CALL_TAG.search(text)
     if m:
@@ -173,13 +264,44 @@ def _extract_text_tool_call(text: str) -> tuple[str | None, dict[str, Any], str,
         except ValueError:
             continue
         if isinstance(obj, dict) and isinstance(obj.get("name"), str) and "arguments" in obj:
-            args, err = _parse_args(obj["arguments"])
+            parsed_args, err = _parse_args(obj["arguments"])
             if err is not None:
                 return None, {}, text, err
-            assert args is not None
+            assert parsed_args is not None
             remaining = (text[: span[0]] + text[span[1] :]).strip()
-            return obj["name"], args, remaining, None
+            return obj["name"], parsed_args, remaining, None
     return None, {}, text, None
+
+
+def parse_text_reply(
+    text: str,
+    *,
+    max_tokens: int = DEFAULT_MAX_TOKENS,
+    truncated: bool = False,
+    raw: dict[str, Any] | None = None,
+    extra_thinking: str = "",
+) -> ModelReply:
+    """Parse raw model text (possibly with ``<think>`` and ``<tool_call>``) into ``ModelReply``."""
+    cleaned, inline_think = _extract_thinking(text)
+    thinking = "\n\n".join(p for p in (extra_thinking.strip(), inline_think) if p)
+    name, args, remaining, err = _extract_text_tool_call(cleaned)
+    if err is not None:
+        return ModelReply(text=cleaned, thinking=thinking, raw=raw, error=err)
+    if name is not None:
+        return ModelReply(tool=name, args=args, text=remaining, thinking=thinking, raw=raw)
+    if truncated:
+        return ModelReply(
+            tool=None,
+            args={},
+            text=cleaned,
+            thinking=thinking,
+            raw=raw,
+            error=(
+                f"The model hit the max_tokens limit ({max_tokens}) before finishing "
+                "its tool call; raise Max tokens."
+            ),
+        )
+    return ModelReply(tool=None, args={}, text=cleaned, thinking=thinking, raw=raw)
 
 
 def http_error_message(status_code: int, body_text: str) -> str:
@@ -213,41 +335,39 @@ def parse_chat_response(data: Any, max_tokens: int) -> ModelReply:
     if not isinstance(msg, dict):
         return ModelReply(raw=data, error="Model response missing message object.")
 
-    text = (msg.get("content") or "").strip()
+    raw_text = (msg.get("content") or "").strip()
+    reasoning = str(msg.get("reasoning_content") or "").strip()
     tool_calls = msg.get("tool_calls") or []
     if isinstance(tool_calls, list) and tool_calls:
+        text, inline_think = _extract_thinking(raw_text)
+        thinking = "\n\n".join(p for p in (reasoning, inline_think) if p)
         first = tool_calls[0]
         fn = first.get("function") if isinstance(first, dict) else None
         if not isinstance(fn, dict):
-            return ModelReply(text=text, raw=data, error="Model returned a malformed tool call.")
+            return ModelReply(
+                text=text, thinking=thinking, raw=data, error="Model returned a malformed tool call."
+            )
         name = fn.get("name")
         if not isinstance(name, str) or not name:
             return ModelReply(
-                text=text, raw=data, error="Model returned a tool call without a name."
+                text=text,
+                thinking=thinking,
+                raw=data,
+                error="Model returned a tool call without a name.",
             )
         args, err = _parse_args(fn.get("arguments"))
         if err is not None:
-            return ModelReply(text=text, raw=data, error=err)
+            return ModelReply(text=text, thinking=thinking, raw=data, error=err)
         assert args is not None
-        return ModelReply(tool=name, args=args, text=text, raw=data)
+        return ModelReply(tool=name, args=args, text=text, thinking=thinking, raw=data)
 
-    name, args, remaining, err = _extract_text_tool_call(text)
-    if err is not None:
-        return ModelReply(text=text, raw=data, error=err)
-    if name is not None:
-        return ModelReply(tool=name, args=args, text=remaining, raw=data)
-    if choices[0].get("finish_reason") == "length":
-        return ModelReply(
-            tool=None,
-            args={},
-            text=text,
-            raw=data,
-            error=(
-                f"The model hit the max_tokens limit ({max_tokens}) before finishing "
-                "its tool call; raise Max tokens."
-            ),
-        )
-    return ModelReply(tool=None, args={}, text=text, raw=data)
+    return parse_text_reply(
+        raw_text,
+        max_tokens=max_tokens,
+        truncated=choices[0].get("finish_reason") == "length",
+        raw=data,
+        extra_thinking=reasoning,
+    )
 
 
 async def next_call(

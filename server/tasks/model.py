@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_serializer
 
 
 class Check(BaseModel):
@@ -19,12 +19,29 @@ class OracleStep(BaseModel):
 
 
 class MusicSpec(BaseModel):
-    """What to score for musicality on a track: ``melody`` (needs ``key``), ``chords`` or ``drums``."""
+    """What to score for musicality on a track (or a role selector such as ``@drums``): ``melody``
+    (needs ``key``), ``chords``, ``drums``, ``bass``, ``arrangement``, ``mood`` (needs ``mood``,
+    an emotion of ``mood_profiles.yaml``), or ``style`` (scored against ``style_fingerprints.json``
+    when ``style`` is a fingerprint id, else against ``mood_profiles.yaml``)."""
 
-    kind: Literal["melody", "chords", "drums"]
+    kind: Literal["melody", "chords", "drums", "bass", "mood", "style", "arrangement"]
     track: str
     key: str | None = None
+    mood: str | None = None
+    style: str | None = None
     bar_beats: float = 4.0
+    min_in_key: float | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_labels(self, handler: Any) -> dict[str, Any]:
+        """Optional labels are left out when unset, so tasks written before they existed
+        (the fixed heldout.jsonl) keep their exact lines."""
+        out: dict[str, Any] = handler(self)
+        return {
+            k: v
+            for k, v in out.items()
+            if k not in ("mood", "style", "min_in_key") or v is not None
+        }
 
 
 class Task(BaseModel):

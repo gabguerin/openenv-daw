@@ -287,6 +287,33 @@ def delete_clip(s: Session, clip: str) -> dict[str, Any]:
     return {"ok": True, "deleted": c.id}
 
 
+def _clip_diagnostics(c: Clip, bar: float = 4.0) -> dict[str, Any]:
+    """Compact clip coverage summary so models immediately see empty trailing bars or range."""
+    total_bars = max(1, int(round(c.length_beats / bar)))
+    if not c.notes:
+        return {
+            "span_beats": 0.0,
+            "bars_covered": 0,
+            "total_bars": total_bars,
+            "pitch_range": None,
+        }
+    span_beats = r2(max(n.start_beat + n.duration_beats for n in c.notes))
+    bars_covered = len(
+        {
+            k
+            for k in range(total_bars)
+            if any(k * bar - 1e-6 <= n.start_beat < (k + 1) * bar - 1e-6 for n in c.notes)
+        }
+    )
+    pitches = [n.pitch for n in c.notes]
+    return {
+        "span_beats": span_beats,
+        "bars_covered": bars_covered,
+        "total_bars": total_bars,
+        "pitch_range": [min(pitches), max(pitches)],
+    }
+
+
 def insert_midi_notes(s: Session, clip: str, notes: list[dict[str, Any]]) -> dict[str, Any]:
     _, c = find_clip(s, clip)
     if not notes:
@@ -332,6 +359,7 @@ def insert_midi_notes(s: Session, clip: str, notes: list[dict[str, Any]]) -> dic
         "clip": c.id,
         "added": [note_view(n) for n in new],
         "note_count": len(c.notes),
+        **_clip_diagnostics(c),
     }
 
 
@@ -355,7 +383,13 @@ def remove_midi_notes(
         else:
             keep.append(n)
     c.notes = keep
-    return {"ok": True, "clip": c.id, "removed": removed, "note_count": len(keep)}
+    return {
+        "ok": True,
+        "clip": c.id,
+        "removed": removed,
+        "note_count": len(keep),
+        **_clip_diagnostics(c),
+    }
 
 
 def set_mixer_channel(

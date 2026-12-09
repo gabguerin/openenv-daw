@@ -67,6 +67,17 @@ def _clip_budget(allowed: set[str]) -> dict[str, int] | None:
     return out
 
 
+def _count_budget(allowed: set[str], key: str) -> int | None:
+    """``tracks:<n>`` / ``clips_per_track:<n>`` in ``allowed_new``: for a vague request the
+    model names its own tracks, so the task caps how many new tracks it may add (any names) and
+    how many clips each may hold, instead of listing names. None when not declared."""
+    for a in allowed:
+        name, _, n = a.partition(":")
+        if name == key and n.isdigit():
+            return int(n)
+    return None
+
+
 def extraneous_violations(initial: Session, final: Session, task: Any) -> list[str]:
     """Objects the task did not ask for: unlisted new tracks or devices, solo anywhere, and a new
     track fader above 0 dB. ``task.allowed_new`` lists track names, ``device:<id>`` entries and ``solo:<track>`` entries
@@ -74,13 +85,22 @@ def extraneous_violations(initial: Session, final: Session, task: Any) -> list[s
     allowed = {a.lower() for a in task.allowed_new}
     out: list[str] = []
     budget = _clip_budget(allowed)
+    track_cap, clip_cap = (
+        _count_budget(allowed, "tracks"),
+        _count_budget(allowed, "clips_per_track"),
+    )
+    new_tracks = 0
     old = {t.id: t for t in initial.tracks}
     for t in final.tracks:
         before = old.get(t.id)
         if before is None:
-            if t.name.lower() not in allowed:
+            new_tracks += 1
+            if t.name.lower() not in allowed and (track_cap is None or new_tracks > track_cap):
                 out.append(f"extra track {t.name}")
-            if budget is not None:
+            if clip_cap is not None:
+                extra = len(t.clips) - clip_cap
+                out.extend(f"extra clip on {t.name}" for _ in range(max(extra, 0)))
+            elif budget is not None:
                 extra = len(t.clips) - budget.get(t.name.lower(), 0)
                 out.extend(f"extra clip on {t.name}" for _ in range(max(extra, 0)))
             if t.volume_db > 0.0:

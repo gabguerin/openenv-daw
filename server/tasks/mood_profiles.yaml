@@ -1,0 +1,130 @@
+# What "dark", "mellow", "funky" ... mean in notes, for the vague_* task families and for
+# musicality.mood_alignment_score. Bands are [p10, p90] of the cleaned human clips built by
+# scripts/build_human_clips.py (Groove drums: 4-bar clips per style; EMOPIA+ piano: 4-bar clips per
+# emotion quadrant, melody + chords + bass pooled as `tonal`), rounded outward and widened for the simulator's quarter-beat grid. Entries with
+# `calibrated: false` are designed, not measured. Only these numbers (never the clips) ship.
+#
+# EMOPIA+ tempo comes from beat tracking of audio and is not reliable, so emotion tempos are
+# designed (arousal: Q1/Q2 high, Q3/Q4 low). Style tempos are Groove's.
+#
+# `words` is the vague vocabulary a request may use: `train` and `heldout` are disjoint, so a
+# held-out request is phrased with words the model never saw in training.
+
+emotions:
+  bright_upbeat:   # EMOPIA+ Q1: high valence, high arousal
+    mode: major
+    bpm: [105, 140]
+    tonal: {density: [11, 24], vel_mean: [61, 88], dur_mean: [0.35, 2.6], pitch_mean: [55, 71]}
+    preset: bright_lead   # library id the oracle loads
+    tags: [bright, upbeat, happy, dance]
+    words:
+      train: [bright, upbeat, happy, cheerful, sunny]
+      heldout: [joyful, uplifting, perky, sparkling]
+  dark_tense:      # Q2: low valence, high arousal
+    mode: minor
+    bpm: [95, 135]
+    tonal: {density: [10, 24], vel_mean: [64, 83], dur_mean: [0.35, 2.7], pitch_mean: [51, 67]}
+    preset: dark_pad   # library id the oracle loads
+    tags: [dark, tense, cinematic]
+    words:
+      train: [dark, tense, ominous, moody, brooding]
+      heldout: [menacing, sinister, uneasy, gloomy]
+  melancholic_sad: # Q3: low valence, low arousal
+    mode: minor
+    bpm: [60, 90]
+    tonal: {density: [6.5, 22], vel_mean: [43, 65], dur_mean: [0.5, 3.8], pitch_mean: [56, 70]}
+    preset: string_pad   # library id the oracle loads
+    tags: [sad, melancholic, mellow]
+    words:
+      train: [sad, melancholic, wistful, lonely, sombre]
+      heldout: [mournful, forlorn, bittersweet, blue]
+  warm_calm:       # Q4: high valence, low arousal
+    mode: major
+    bpm: [62, 95]
+    tonal: {density: [7.5, 24], vel_mean: [45, 69], dur_mean: [0.5, 3.6], pitch_mean: [57, 68]}
+    preset: warm_pad   # library id the oracle loads
+    tags: [calm, warm, relaxed, soft]
+    words:
+      train: [calm, warm, relaxed, peaceful, gentle]
+      heldout: [serene, tranquil, soothing, cosy]
+
+styles:
+  lofi_hiphop:     # Groove hiphop
+    bpm: [70, 100]
+    pattern: backbeat
+    drums: {density: [11, 22], vel_mean: [58, 97], hat_per_bar: [4, 14]}
+    sounds: {kit: kit_lofi, bass: hip_hop_bass, keys: mellow_keys}   # library ids the oracle loads
+    kit_tags: [lofi, hip-hop, dusty]
+    bass_tags: [bass, hip-hop, lofi]
+    keys_tags: [keys, lofi, chill]
+    mode: minor
+    numerals: [i, VI, III, VII]
+    words:
+      train: [lofi, lo-fi, chill hop, study beats]
+      heldout: [boom bap, dusty hip hop, late night beat]
+  funk_soul:       # Groove funk + soul
+    bpm: [80, 118]
+    pattern: backbeat
+    drums: {density: [11, 22], vel_mean: [50, 86], hat_per_bar: [4, 11]}
+    sounds: {kit: kit_funk, bass: funk_bass, keys: fuzzy_keys}   # library ids the oracle loads
+    kit_tags: [funk, soul, groove]
+    bass_tags: [bass, funk, soul]
+    keys_tags: [keys, funk, warm]
+    mode: minor
+    numerals: [i, iv, i, v]
+    words:
+      train: [funky, funk, soulful, groovy]
+      heldout: [motown, james brown style, disco funk]
+  house_dance:     # Groove dance (few clips; widest uncertainty)
+    bpm: [118, 130]
+    pattern: fourfloor
+    drums: {density: [11, 22], vel_mean: [53, 105], hat_per_bar: [2, 15]}
+    sounds: {kit: kit_house, bass: sub_bass, keys: rhythmic_synth}   # library ids the oracle loads
+    kit_tags: [house, dance, club]
+    bass_tags: [bass, house, dance]
+    keys_tags: [synth, dance, rhythmic]
+    mode: minor
+    numerals: [i, VI, III, VII]
+    words:
+      train: [house, club, four on the floor, dancefloor]
+      heldout: [disco house, festival, rave]
+  rock_pop:        # Groove rock + pop + punk
+    bpm: [90, 132]
+    pattern: backbeat
+    drums: {density: [9, 17], vel_mean: [60, 100], hat_per_bar: [1, 10]}
+    sounds: {kit: kit_acoustic, bass: sub_bass, keys: electric_keys}   # library ids the oracle loads
+    kit_tags: [rock, acoustic, live]
+    bass_tags: [bass]
+    keys_tags: [keys, bright]
+    mode: major
+    numerals: [I, V, vi, IV]
+    words:
+      train: [rock, pop, straight ahead, anthemic]
+      heldout: [indie, garage, stadium]
+  jazz_chill:      # Groove jazz
+    bpm: [96, 140]
+    pattern: any
+    drums: {density: [6, 16], vel_mean: [45, 88], hat_per_bar: [1, 10]}
+    sounds: {kit: kit_jazz, bass: sub_bass, keys: mellow_keys}   # library ids the oracle loads
+    kit_tags: [jazz, brushes, soft]
+    bass_tags: [bass, warm]
+    keys_tags: [keys, jazz, mellow]
+    mode: major
+    numerals: [ii, V, I, vi]
+    words:
+      train: [jazzy, jazz, smooth, swing]
+      heldout: [bossa, cocktail lounge, bebop style]
+  cinematic_ambient:  # designed, not measured: Groove and EMOPIA+ have no such class
+    calibrated: false
+    bpm: [60, 90]
+    pattern: any
+    drums: {density: [2, 10], vel_mean: [35, 70], hat_per_bar: [0, 6]}
+    sounds: {kit: kit_jazz, bass: sub_bass, keys: dark_pad}   # library ids the oracle loads
+    kit_tags: [soft, ambience]
+    bass_tags: [bass, deep]
+    keys_tags: [pad, ambient, cinematic]
+    mode: minor
+    numerals: [i, VI, iv, v]
+    words:
+      train: [ambient, cinematic, atmospheric, spacious]
+      heldout: [ethereal, soundtrack, floating]

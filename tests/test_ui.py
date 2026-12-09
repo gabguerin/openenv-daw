@@ -45,11 +45,38 @@ def test_projections_match_score_episode():
     assert p["blocked"] == score_episode(t, init, init, "blocked", 0, False).reward
 
 
+def _mock_oauth_info():
+    return {
+        "access_token": "test-oauth-token",
+        "token_type": "bearer",
+        "expires_in": 3600,
+        "id_token": "test-id-token",
+        "scope": "openid profile",
+        "expires_at": 4102444800,
+        "userinfo": {
+            "sub": "11111111111111111111111",
+            "name": "Test User",
+            "preferred_username": "testuser",
+            "profile": "https://huggingface.co/testuser",
+            "picture": "",
+            "website": "",
+            "aud": "00000000-0000-0000-0000-000000000000",
+            "auth_time": 1691672844,
+            "nonce": "test-nonce",
+            "iat": 1691672844,
+            "exp": 4102444800,
+            "iss": "https://huggingface.co",
+        },
+    }
+
+
 def test_studio_builds_with_independent_sessions(monkeypatch):
     import gradio as gr
+    import gradio.oauth as gr_oauth
     from openenv_daw.server.ui.studio import Session as UiSession
     from openenv_daw.server.ui.studio import build_daw_studio
 
+    monkeypatch.setattr(gr_oauth, "_get_mocked_oauth_info", _mock_oauth_info)
     monkeypatch.delenv("SPACE_ID", raising=False)
     demo_local = build_daw_studio(None, [], None, False, "t", None, env_factory=DawEnvironment)
     assert isinstance(demo_local, gr.Blocks)
@@ -65,6 +92,9 @@ def test_studio_builds_with_independent_sessions(monkeypatch):
 
 
 def test_web_root_serves_with_interface(monkeypatch):
+    import gradio.oauth as gr_oauth
+
+    monkeypatch.setattr(gr_oauth, "_get_mocked_oauth_info", _mock_oauth_info)
     monkeypatch.setenv("ENABLE_WEB_INTERFACE", "true")
     monkeypatch.delenv("SPACE_ID", raising=False)
     import importlib
@@ -362,3 +392,108 @@ async def test_studio_model_step_executes_tool():
     assert sess.env.episode.step_log[0]["ok"] is True
     assert "`get_session`" in msg
     assert "Inspecting project." in msg
+
+
+def test_agent_parses_qwen35_xml_tool_call_and_thinking():
+    from openenv_daw.server.ui import agent
+
+    raw = (
+        "<think>\nLet me check the tempo first.\n</think>\n\n"
+        "<tool_call>\n"
+        "<function=set_transport>\n"
+        "<parameter=tempo_bpm>92</parameter>\n"
+        "<parameter=time_signature>[4, 4]</parameter>\n"
+        "</function>\n"
+        "</tool_call>"
+    )
+    reply = agent.parse_text_reply(raw)
+    assert reply.error is None
+    assert reply.tool == "set_transport"
+    assert reply.args == {"tempo_bpm": 92, "time_signature": [4, 4]}
+    assert "check the tempo" in reply.thinking
+
+
+async def test_sandbox_multi_turn_model_testing():
+    from openenv_daw.server.ui import agent
+    from openenv_daw.server.ui.studio import Session as UiSession
+    from openenv_daw.server.ui.studio import step_sandbox_with_model
+
+    sess = UiSession(DawEnvironment())
+    cfg = agent.ModelConfig(base_url="http://mock.local/v1", model="test-model")
+
+    calls = iter(
+        [
+            agent.ModelReply(tool="set_transport", args={"tempo_bpm": 90}, thinking="Setting tempo."),
+            agent.ModelReply(tool="submit", args={"status": "done", "reason": "Tempo set"}),
+            agent.ModelReply(tool="create_track", args={"name": "Bass", "kind": "midi"}),
+        ]
+    )
+
+    async def fake_caller(_cfg, _msgs, _tools):
+        return next(calls)
+
+    ok1, msg1 = await step_sandbox_with_model(sess, "Set tempo to 90 BPM", cfg, [], caller=fake_caller)
+    assert ok1 and sess.sandbox.backend.session.tempo_bpm == 90.0
+    assert "Thinking" in msg1
+
+    ok2, _ = await step_sandbox_with_model(sess, "", cfg, [], caller=fake_caller)
+    assert ok2 and sess.sandbox.turn_done is True
+
+    # Follow-up turn continues on the same project!
+    ok3, _ = await step_sandbox_with_model(sess, "Add a Bass track", cfg, [], caller=fake_caller)
+    assert ok3 and sess.sandbox.turn_done is False
+    assert [t.name for t in sess.sandbox.backend.session.tracks] == ["Bass"]
+    assert len(sess.sandbox.turns) == 2
+
+
+def test_standalone_app_and_gradio_space_packager(tmp_path):
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    import gradio as gr
+    import yaml
+    from openenv.core.env_server.gradio_theme import OPENENV_GRADIO_CSS, OPENENV_GRADIO_THEME
+    from openenv_daw.app import create_demo, launch_kwargs
+    from openenv_daw.server.ui.studio import (
+        STARTER_TEMPLATES,
+        _render_audio_for_session,
+        _views,
+    )
+    from openenv_daw.server.ui.studio import Session as UiSession
+
+    assert isinstance(create_demo(), gr.Blocks)
+    kw = launch_kwargs()
+    assert kw["theme"] is OPENENV_GRADIO_THEME
+    assert kw["css"] == OPENENV_GRADIO_CSS
+
+    # Empty session renders None (clean audio player), starter sketch renders stereo PCM
+    sess = UiSession(DawEnvironment())
+    sess.mode = "custom"
+    assert _render_audio_for_session(sess.sandbox.current_session()) is None
+    sess.sandbox.reset(STARTER_TEMPLATES[1])
+    audio = _render_audio_for_session(sess.sandbox.current_session())
+    assert audio is not None and audio[1].ndim == 2
+    assert len(_views(sess)) == 5
+
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location(
+        "push_gradio_space", root / "scripts" / "push_gradio_space.py"
+    )
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["push_gradio_space"] = mod
+    spec.loader.exec_module(mod)
+
+    for mode in ("cpu", "zerogpu"):
+        out = mod.build_gradio_space(tmp_path / f"space-{mode}", mode=mode)
+        assert (out / "app.py").is_file()
+        assert (out / "openenv_daw" / "server" / "audio" / "render.py").is_file()
+        reqs = (out / "requirements.txt").read_text()
+        for forbidden in ("gradio", "spaces", "huggingface_hub"):
+            assert forbidden not in reqs
+        assert ("transformers" in reqs) == (mode == "zerogpu")
+        _, front, _ = (out / "README.md").read_text().split("---", 2)
+        card = yaml.safe_load(front)
+        assert card["sdk"] == "gradio"
+        assert card["app_file"] == "app.py"

@@ -16,8 +16,12 @@ from typing import Any, Literal
 import yaml
 from openenv_daw.server.backends import SimBackend
 from openenv_daw.server.music import (
+    CLAP,
     CLOSED_HAT,
     KICK,
+    OPEN_HAT,
+    SNARE,
+    mood_profiles,
     note_name,
     roman_chord,
     root_pc,
@@ -25,6 +29,7 @@ from openenv_daw.server.music import (
     voice_lead,
 )
 from openenv_daw.server.sim.catalog import find_item, load_catalog, load_library
+from openenv_daw.server.tasks import clips as clip_bank
 from openenv_daw.server.tasks.model import Check, MusicSpec, OracleStep, Task
 
 SUBMIT_BLOCKED_STEP = OracleStep(
@@ -79,6 +84,11 @@ def families() -> dict[str, float]:
         "load_sound",
         "remove_device",
         "clip_edit",
+        "vague_beat",
+        "vague_tonal",
+        "vague_sketch",
+        "accompany_clip",
+        "style_clip",
     ]
     return {n: float(load_family(n)["weight"]) for n in names}
 
@@ -276,7 +286,7 @@ def gen_melody_in_key(
         "vals": {"key": key, "bars": str(bars), "track": track},
         "checks": checks,
         "oracle": oracle,
-        "touchable": [],
+        "touchable": ["transport"],
         "music": [MusicSpec(kind="melody", track=track, key=key, bar_beats=bar_beats)],
         "allowed_new": [track, "device:simple_synth", f"clip:{track}:1"],
     }
@@ -354,13 +364,12 @@ def gen_four_on_floor(
             )
         )
     oracle.append(_step("insert_midi_notes", clip="Beat", notes=notes))
-    touch: list[str] = []
+    touch: list[str] = ["transport"]
     if "bpm" in used:
         bpm = rng.choice(pool["bpm"])
         vals["bpm"] = str(bpm)
         checks.append(Check(kind="tempo_is", args={"bpm": bpm}, critical=True))
         oracle.append(_step("set_transport", tempo_bpm=bpm))
-        touch.append("transport")
     return {
         "vals": vals,
         "checks": checks,
@@ -609,8 +618,8 @@ def gen_chord_progression(rng: random.Random, pool: dict[str, list[Any]], used: 
         },
         "checks": checks,
         "oracle": oracle,
-        "touchable": [],
-        "music": [MusicSpec(kind="chords", track=track)],
+        "touchable": ["transport"],
+        "music": [MusicSpec(kind="chords", track=track, key=key)],
         "allowed_new": [track, "device:simple_synth", f"clip:{track}:1"],
     }
 
@@ -980,7 +989,1001 @@ def gen_clip_edit(rng: random.Random, pool: dict[str, list[Any]], used: set[str]
     }
 
 
-GENERATORS: dict[str, Callable[[random.Random, dict[str, list[Any]], set[str]], Parts]] = {
+_STYLE_META: dict[str, dict[str, Any]] = {
+    "lofi_chords": {
+        "preset": "electric_keys",
+        "base_device": "simple_synth",
+        "track": "Lo-Fi Keys",
+        "moods": ["dusty, melancholic", "warm, nostalgic", "chill, hazy"],
+        "desc": "lo-fi Rhodes chords",
+        "bpm": [78, 82, 85, 88],
+        "in_key_min": 0.85,
+        "kind": "chords",
+    },
+    "jazz_chords": {
+        "preset": "electric_keys",
+        "base_device": "simple_synth",
+        "track": "Jazz Keys",
+        "moods": ["smooth, late-night", "sophisticated, smoky", "soulful, lush"],
+        "desc": "jazz extended chords",
+        "bpm": [92, 98, 106, 114],
+        "in_key_min": 0.80,
+        "kind": "chords",
+    },
+    "ambient_pad": {
+        "preset": "warm_pad",
+        "base_device": "simple_synth",
+        "track": "Ambient Pad",
+        "moods": ["ethereal, floating", "warm, cinematic", "dreamy, expansive"],
+        "desc": "ambient pad progression",
+        "bpm": [70, 76, 84, 90],
+        "in_key_min": 0.90,
+        "kind": "chords",
+    },
+    "deep_house_bass": {
+        "preset": "sub_bass",
+        "base_device": "simple_synth",
+        "track": "Deep Bass",
+        "moods": ["groovy, hypnotic", "warm, rolling", "bouncy, club-ready"],
+        "desc": "deep house bassline",
+        "bpm": [120, 122, 124, 126],
+        "in_key_min": 0.90,
+        "kind": "bass",
+    },
+    "techno_bass": {
+        "preset": "growl_bass",
+        "base_device": "simple_synth",
+        "track": "Techno Bass",
+        "moods": ["dark, driving", "relentless, Berlin-style", "punchy, industrial"],
+        "desc": "techno bassline",
+        "bpm": [128, 130, 132, 135],
+        "in_key_min": 0.85,
+        "kind": "bass",
+    },
+    "synthwave_arp": {
+        "preset": "harp_pluck",
+        "base_device": "simple_synth",
+        "track": "Synthwave Arp",
+        "moods": ["neon, retro-80s", "shimmering, nocturnal", "pulsing, nostalgic"],
+        "desc": "synthwave arpeggio",
+        "bpm": [104, 110, 116, 120],
+        "in_key_min": 0.95,
+        "kind": "melody",
+    },
+    "melody_pop": {
+        "preset": "bright_lead",
+        "base_device": "simple_synth",
+        "track": "Pop Lead",
+        "moods": ["catchy, bright", "uplifting, radio-ready", "singable, modern"],
+        "desc": "pop lead melody",
+        "bpm": [108, 114, 120, 126],
+        "in_key_min": 0.95,
+        "kind": "melody",
+    },
+    "trap_drums": {
+        "preset": "kit_808",
+        "base_device": "drum_kit",
+        "track": "Trap Drums",
+        "moods": ["hard-hitting, modern", "bouncy, dark", "crisp, 808-driven"],
+        "desc": "trap drum pattern",
+        "bpm": [132, 138, 142, 148],
+        "in_key_min": 0.0,
+        "kind": "drums",
+    },
+    "boom_bap_drums": {
+        "preset": "kit_lofi",
+        "base_device": "drum_kit",
+        "track": "Boom Bap Drums",
+        "moods": ["dusty, head-nodding", "laid-back, vinyl-style", "gritty, classic"],
+        "desc": "boom-bap drum groove",
+        "bpm": [84, 88, 92, 96],
+        "in_key_min": 0.0,
+        "kind": "drums",
+    },
+    "funk_drums": {
+        "preset": "kit_acoustic",
+        "base_device": "drum_kit",
+        "track": "Funk Drums",
+        "moods": ["tight, pocket-heavy", "syncopated, live", "bouncy, groovy"],
+        "desc": "funk drum groove",
+        "bpm": [102, 108, 112, 118],
+        "in_key_min": 0.0,
+        "kind": "drums",
+    },
+}
+
+
+def _style_oracle_notes(
+    style: str, key: str, bars: int, rng: random.Random
+) -> list[dict[str, Any]]:
+    """Build a style-authentic, simulator-valid oracle clip scoring >= 0.85 on ``style_score``."""
+    from openenv_daw.server.music import CLAP, CLOSED_HAT, KICK, OPEN_HAT, SNARE, scale_classes
+
+    notes: list[dict[str, Any]] = []
+    if style in ("lofi_chords", "jazz_chords", "ambient_pad"):
+        root_name, mode = key.split()
+        is_minor = mode.lower() == "minor"
+        # 4-bar diatonic 7th/9th progression with smooth voice-leading
+        degrees = [0, 5, 3, 4] if is_minor else [1, 4, 0, 5]
+        pcs = scale_classes(key)
+        tonic_idx = pcs.index(root_pc(root_name))
+        ordered = pcs[tonic_idx:] + pcs[:tonic_idx]
+        prev_voicing: list[int] | None = None
+        for b in range(bars):
+            deg = degrees[b % len(degrees)]
+            # 4-note 7th chord (+ optional 9th for jazz/lofi)
+            chord_pcs = [ordered[(deg + k) % 7] for k in (0, 2, 4, 6)]
+            if style in ("lofi_chords", "jazz_chords"):
+                chord_pcs.append(ordered[(deg + 1) % 7])
+            # Place voicing smoothly in C3..G4 (48..67)
+            if prev_voicing is None:
+                base = 48 + chord_pcs[0]
+                voiced = [base]
+                for pc in chord_pcs[1:]:
+                    cand = voiced[-1] + 1
+                    while cand % 12 != pc:
+                        cand += 1
+                    if cand > 71:
+                        cand -= 12
+                    voiced.append(cand)
+                voiced = sorted(set(voiced))
+            else:
+                center = sum(prev_voicing) / len(prev_voicing)
+                voiced = []
+                for pc in chord_pcs:
+                    cands = [p for p in range(48, 72) if p % 12 == pc]
+                    voiced.append(min(cands, key=lambda p: abs(p - center)))
+                voiced = sorted(set(voiced))
+            prev_voicing = voiced
+
+            bar_st = b * 4.0
+            if style == "ambient_pad":
+                base_vel = 56 + (b % 2) * 8
+                for i, p in enumerate(voiced):
+                    notes.append(
+                        {
+                            "pitch": p,
+                            "start_beat": bar_st,
+                            "duration_beats": 3.75,
+                            "velocity": max(46, min(80, base_vel + (i - 2) * 4)),
+                        }
+                    )
+            else:
+                # Syncopated comping: downbeat + off-beat anticipation/restrike
+                hits = (
+                    [(0.0, 2.25, 68), (2.5, 1.25, 58)]
+                    if style == "lofi_chords"
+                    else [(0.0, 1.25, 78), (1.5, 1.0, 64), (2.75, 1.0, 72)]
+                )
+                for off, dur, v_base in hits:
+                    for i, p in enumerate(voiced):
+                        vel = max(48, min(96, v_base + (i % 3 - 1) * 6 + rng.randint(-2, 2)))
+                        notes.append(
+                            {
+                                "pitch": p,
+                                "start_beat": bar_st + off,
+                                "duration_beats": dur,
+                                "velocity": vel,
+                            }
+                        )
+        return notes
+
+    if style in ("deep_house_bass", "techno_bass"):
+        sp = scale_pitches(key, 33, 52)
+        tonic_pc = root_pc(key.split()[0])
+        root_p = next((p for p in sp if p % 12 == tonic_pc), sp[0])
+        r_idx = sp.index(root_p)
+        pool = [sp[min(len(sp) - 1, max(0, r_idx + d))] for d in (0, 2, 4, 5, 7)]
+        if style == "deep_house_bass":
+            pat = [
+                (0.0, 0.5, 0, 104),
+                (0.75, 0.5, 0, 88),
+                (1.5, 0.5, 2, 96),
+                (2.25, 0.5, 1, 80),
+                (3.0, 0.5, 3, 94),
+                (3.5, 0.5, 2, 76),
+            ]
+        else:
+            pat = [
+                (0.0, 0.25, 0, 114),
+                (0.25, 0.25, 0, 74),
+                (0.5, 0.25, 0, 96),
+                (0.75, 0.25, 1, 82),
+                (1.0, 0.25, 0, 108),
+                (1.5, 0.25, 2, 92),
+                (1.75, 0.25, 0, 72),
+                (2.0, 0.25, 0, 112),
+                (2.5, 0.25, 3, 98),
+                (2.75, 0.25, 2, 78),
+                (3.0, 0.25, 0, 104),
+                (3.5, 0.25, 4, 88),
+            ]
+        for b in range(bars):
+            shift = 1 if b == 3 else 0
+            for off, dur, pi, vel in pat:
+                p = pool[(pi + shift) % len(pool)]
+                notes.append(
+                    {
+                        "pitch": p,
+                        "start_beat": b * 4.0 + off,
+                        "duration_beats": dur,
+                        "velocity": max(60, min(122, vel + rng.randint(-3, 3))),
+                    }
+                )
+        return notes
+
+    if style == "melody_pop":
+        sp = scale_pitches(key, 60, 81)
+        tonic_pc = root_pc(key.split()[0])
+        root_p = next((p for p in sp if p % 12 == tonic_pc), sp[0])
+        r_idx = sp.index(root_p)
+        # Syncopated catchy pop hook with motif variation and dynamic velocities
+        phrases = [
+            [(0.0, 0.75, 0, 96), (0.75, 0.75, 2, 86), (1.5, 0.5, 4, 92), (2.0, 1.0, 3, 80), (3.0, 0.75, 2, 88)],
+            [(0.0, 0.5, 4, 98), (0.5, 0.75, 5, 88), (1.25, 0.75, 4, 82), (2.0, 1.0, 2, 90), (3.0, 1.0, 1, 78)],
+            [(0.0, 0.75, 2, 94), (0.75, 0.75, 4, 86), (1.5, 0.5, 5, 96), (2.0, 1.0, 4, 84), (3.0, 0.75, 3, 76)],
+            [(0.0, 0.5, 2, 92), (0.5, 0.5, 1, 82), (1.0, 1.0, 2, 88), (2.0, 1.75, 0, 100)],
+        ]
+        for b in range(bars):
+            for off, dur, deg, vel in phrases[b % len(phrases)]:
+                p = sp[min(len(sp) - 1, max(0, r_idx + deg))]
+                notes.append(
+                    {
+                        "pitch": p,
+                        "start_beat": b * 4.0 + off,
+                        "duration_beats": dur,
+                        "velocity": max(64, min(116, vel + rng.randint(-3, 3))),
+                    }
+                )
+        return notes
+
+    if style == "synthwave_arp":
+        sp = scale_pitches(key, 52, 79)
+        tonic_pc = root_pc(key.split()[0])
+        root_p = next((p for p in sp if p % 12 == tonic_pc), sp[0])
+        r_idx = sp.index(root_p)
+        bar_roots = [0, 5, 3, 4]
+        for b in range(bars):
+            br = bar_roots[b % len(bar_roots)]
+            arp = [sp[(r_idx + br + d) % len(sp)] for d in (0, 2, 4, 7, 4, 2, 4, 6)]
+            for i, p in enumerate(arp):
+                vel = 98 if i % 4 == 0 else (86 if i % 2 == 0 else 74)
+                notes.append(
+                    {
+                        "pitch": p,
+                        "start_beat": b * 4.0 + i * 0.5,
+                        "duration_beats": 0.375,
+                        "velocity": max(66, min(112, vel + rng.randint(-3, 3))),
+                    }
+                )
+        return notes
+
+    # Drum styles
+    for b in range(bars):
+        bs = b * 4.0
+        if style == "trap_drums":
+            kicks = [(0.0, 120), (1.5, 108), (2.75, 112)]
+            snares = [(2.0, 116)]
+            claps = [(2.0, 104)]
+            hats = [
+                (0.0, 92), (0.5, 68), (1.0, 88), (1.25, 62), (1.5, 80),
+                (1.75, 58), (2.0, 90), (2.5, 66), (3.0, 88), (3.25, 64),
+                (3.5, 76), (3.75, 56),
+            ]
+        elif style == "boom_bap_drums":
+            kicks = [(0.0, 116), (1.75, 98), (2.5, 106)]
+            snares = [(1.0, 112), (3.0, 110), (3.75, 62)]
+            claps = []
+            hats = [(i * 0.5, 92 if i % 2 == 0 else 66) for i in range(8)]
+        else:  # funk_drums
+            kicks = [(0.0, 118), (0.75, 96), (2.5, 108), (3.25, 92)]
+            snares = [(1.0, 114), (1.75, 52), (2.25, 48), (3.0, 112), (3.75, 58)]
+            claps = []
+            hats = [(i * 0.25, 96 if i % 4 == 0 else (76 if i % 2 == 0 else 56)) for i in range(16)]
+
+        for off, v in kicks:
+            notes.append({"pitch": KICK, "start_beat": bs + off, "duration_beats": 0.25, "velocity": v})
+        for off, v in snares:
+            notes.append({"pitch": SNARE, "start_beat": bs + off, "duration_beats": 0.25, "velocity": v})
+        for off, v in claps:
+            notes.append({"pitch": CLAP, "start_beat": bs + off, "duration_beats": 0.25, "velocity": v})
+        for off, v in hats:
+            p = OPEN_HAT if (off == 3.5 and b == bars - 1) else CLOSED_HAT
+            notes.append({"pitch": p, "start_beat": bs + off, "duration_beats": 0.125, "velocity": v})
+    return notes
+
+
+def gen_style_clip(
+    rng: random.Random, pool: dict[str, list[Any]], used: set[str], bar_beats: float = 4.0
+) -> Parts:
+    style = rng.choice(pool["style"])
+    meta = _STYLE_META[style]
+    key = rng.choice(pool["key"])
+    bars = int(rng.choice(pool["bars"]))
+    bpm = int(rng.choice(meta["bpm"]))
+    mood = rng.choice(meta["moods"])
+    track = meta["track"]
+    preset = meta["preset"]
+    base_dev = meta["base_device"]
+    is_drums = meta["kind"] == "drums"
+
+    spec_desc = "4/4 groove" if is_drums else f"in {key}"
+    notes = _style_oracle_notes(style, key, bars, rng)
+    length_beats = bars * bar_beats
+
+    checks: list[Check] = [
+        Check(kind="tempo_is", args={"bpm": bpm}, critical=True),
+        Check(kind="track_exists", args={"track": track, "kind": "midi"}, critical=True),
+        Check(kind="has_device", args={"track": track, "device": base_dev}, critical=True),
+        Check(
+            kind="clip_at",
+            args={"track": track, "start_beat": 0.0, "length_beats": length_beats},
+            critical=True,
+        ),
+        Check(kind="notes_every_bar", args={"track": track, "bar_beats": bar_beats}, critical=True),
+    ]
+    if not is_drums:
+        checks.append(
+            Check(
+                kind="notes_in_key_ratio",
+                args={"track": track, "key": key, "min_ratio": meta["in_key_min"]},
+                critical=True,
+            )
+        )
+
+    clip_name = style.replace("_", " ").title()
+    oracle = [
+        _step("set_transport", tempo_bpm=bpm),
+        _step("create_track", name=track, kind="midi"),
+        _step("list_devices", query=preset.split("_")[0]),
+        _step("insert_device", track=track, device=preset),
+        _step(
+            "create_midi_clip",
+            track=track,
+            start_beat=0.0,
+            length_beats=length_beats,
+            name=clip_name,
+        ),
+        _step("insert_midi_notes", clip=clip_name, notes=notes),
+    ]
+    return {
+        "vals": {
+            "mood": mood,
+            "style_desc": meta["desc"],
+            "track": track,
+            "spec_desc": spec_desc,
+            "bars": str(bars),
+            "bpm": str(bpm),
+        },
+        "checks": checks,
+        "oracle": oracle,
+        "touchable": ["transport"],
+        "music": [
+            MusicSpec(
+                kind="style",
+                track=track,
+                key=None if is_drums else key,
+                bar_beats=bar_beats,
+                style=style,
+                min_in_key=None if is_drums else meta["in_key_min"],
+            )
+        ],
+        "allowed_new": [track, f"device:{base_dev}", f"clip:{track}:1"],
+    }
+
+
+# --- vague mood and style families ----------------------------------------------------------
+# The request names a feel ("a lofi beat", "something dark") instead of values. The checks
+# measure the feel (tempo band, groove, mode, density, sound tags) with bands calibrated on human
+# clips (mood_profiles.yaml); the model names its own tracks, so checks use role selectors
+# (@new.drums, @new.tonal, @new.bass) and the task caps tracks and clips instead of listing names.
+
+Clip = dict[str, Any]
+Note = dict[str, Any]
+_MAJOR_KEYS = ["C major", "G major", "D major", "A major", "F major", "Bb major", "Eb major"]
+_MINOR_KEYS = ["A minor", "E minor", "D minor", "G minor", "C minor", "F# minor", "B minor"]
+_PROGS = {
+    "major": ["I-V-vi-IV", "I-IV-V-I", "I-vi-IV-V", "IV-I-V-vi"],
+    "minor": [
+        "i-iv-v-i",
+        "i-iv-VII-i",
+        "i-v-iv-i",
+        "i-iv-i-v",
+    ],  # tonic-heavy: Aeolian loops read as major
+}
+_PART_TEXT = {
+    "drums": {"train": ["a drum part", "a beat"], "heldout": ["some drums", "a groove"]},
+    "bass": {"train": ["a bass line", "some bass"], "heldout": ["a bassline", "low end"]},
+    "chords": {"train": ["chords", "a chord backing"], "heldout": ["harmony", "a keys part"]},
+}
+_FILL = (3.5, 3.75)
+
+
+def _styles() -> dict[str, dict[str, Any]]:
+    return mood_profiles()["styles"]  # type: ignore[no-any-return]
+
+
+def _emotions() -> dict[str, dict[str, Any]]:
+    return mood_profiles()["emotions"]  # type: ignore[no-any-return]
+
+
+def _bpm_in(r: random.Random, band: list[float]) -> int:
+    return r.choice(list(range(int(band[0]), int(band[1]) + 1, 5)))
+
+
+def _widen(band: list[float], f: float = 0.2) -> tuple[float, float]:
+    return round(band[0] * (1 - f), 2), round(band[1] * (1 + f), 2)
+
+
+def _hit(r: random.Random, pitch: int, beat: float, vel: int, dur: float = 0.25) -> Note:
+    return {
+        "pitch": pitch,
+        "start_beat": beat,
+        "duration_beats": dur,
+        "velocity": max(1, min(127, vel + r.randint(-4, 4))),
+    }
+
+
+# (kick variants, snare beats, ghost snares, hat beats, hat pitch for the off-beats, velocities)
+# Written by hand to sit inside the Groove bands of mood_profiles.yaml; checked by tests.
+def drum_part(r: random.Random, style: str, bars: int) -> list[Note]:
+    """A procedural drum part of ``bars`` bars in ``style``: a one-bar groove repeated, with a
+    variation every other bar and a fill on the last bar. Used when there is no human clip."""
+    eighths = [k * 0.5 for k in range(8)]
+    kicks: list[list[float]]
+    notes: list[Note] = []
+    for bar in range(bars):
+        o = 4.0 * bar
+        var = bar % 2
+        last = bar == bars - 1 and bars > 1
+        if style == "house_dance":
+            notes += [_hit(r, KICK, o + b, 112 if b == 0 else 104) for b in (0.0, 1.0, 2.0, 3.0)]
+            notes += [_hit(r, CLAP, o + b, 96) for b in (1.0, 3.0)]
+            notes += [_hit(r, OPEN_HAT, o + b + 0.5, 84) for b in range(4)]
+            notes += [_hit(r, CLOSED_HAT, o + b + 0.25, 66) for b in range(4)]
+            continue
+        if style == "jazz_chill":
+            notes += [_hit(r, KICK, o + b, 70) for b in ([0.0] if var else [0.0, 2.5])]
+            notes += [
+                _hit(r, CLOSED_HAT, o + b, 74 if b % 1 == 0 else 54) for b in (0, 1, 1.5, 2, 3, 3.5)
+            ]
+            notes += [_hit(r, SNARE, o + b, 46) for b in ([1.75] if var else [3.25])]
+            continue
+        if style == "cinematic_ambient":
+            notes += [_hit(r, KICK, o, 84), _hit(r, KICK, o + 2.0, 66)]
+            notes += [_hit(r, CLOSED_HAT, o + b, 42) for b in (1.0, 3.0)]
+            notes += [_hit(r, SNARE, o + 3.5, 46)]
+            continue
+        if style == "lofi_hiphop":
+            kicks = [[0.0, 1.75, 2.5], [0.0, 0.75, 2.5]]
+            snare = [(1.0, 96), (3.0, 96)]
+            ghost: list[float] = []
+            hats = [(b, 80 if b % 1 == 0 else 60) for b in eighths]
+        elif style == "funk_soul":
+            kicks = [[0.0, 0.75, 2.0, 2.5], [0.0, 1.5, 2.25, 3.5]]
+            snare = [(1.0, 100), (3.0, 100)]
+            ghost = [1.75, 2.75]
+            hats = [(b, 82 if b % 1 == 0 else 62) for b in eighths]
+        else:  # rock_pop
+            kicks = [[0.0, 2.0], [0.0, 2.0, 2.5]]
+            snare = [(1.0, 100), (3.0, 100)]
+            ghost = []
+            hats = [(b, 86 if b % 1 == 0 else 72) for b in eighths]
+        notes += [_hit(r, KICK, o + b, 110 if b == 0 else 94) for b in kicks[var]]
+        notes += [_hit(r, SNARE, o + b, v) for b, v in snare]
+        notes += [_hit(r, SNARE, o + b, 44) for b in ghost]
+        notes += [_hit(r, CLOSED_HAT, o + b, v) for b, v in hats]
+        if last and r.random() < 0.5:
+            notes += [_hit(r, SNARE, o + b, 84) for b in _FILL]
+    return _dedupe(notes)
+
+
+def _dedupe(notes: list[Note]) -> list[Note]:
+    """One note per (start, pitch): a fill must not double a ghost note."""
+    seen: dict[tuple[float, int], Note] = {}
+    for n in notes:
+        seen[(n["start_beat"], n["pitch"])] = n
+    return sorted(seen.values(), key=lambda n: (n["start_beat"], n["pitch"]))
+
+
+def _chord_part(key: str, numerals: list[str], bars: int, vel: int) -> list[Note]:
+    notes: list[Note] = []
+    prev: list[int] | None = None
+    for k in range(bars):
+        prev = voice_lead(prev, roman_chord(key, numerals[k % len(numerals)]))
+        notes += [
+            {
+                "pitch": p,
+                "start_beat": 4.0 * k,
+                "duration_beats": 4.0,
+                "velocity": vel + 4 * (k % 2),
+            }
+            for p in prev
+        ]
+    return notes
+
+
+def _pick_numerals(r: random.Random, mode: str, key: str, bars: int) -> list[str]:
+    """The progression of the mode whose voice-led triads score best, so the oracle keeps the
+    musicality bonus whatever the key and length (ties: the seeded order)."""
+    from openenv_daw.server.rewards.musicality import chords_score
+
+    pool = list(_PROGS[mode])
+    r.shuffle(pool)
+
+    def score(prog: str) -> float:
+        notes = _chord_part(key, prog.split("-"), bars, 80)
+        return chords_score(
+            [(n["start_beat"], n["pitch"], n["duration_beats"], n["velocity"]) for n in notes]
+        )[0]
+
+    return max(pool, key=score).split("-")
+
+
+def _bass_part(key: str, numerals: list[str], bars: int, vel: int, feel: str) -> list[Note]:
+    """Chord roots in 36..47: ``quarters`` (a pulse), ``roots`` (beats 1 and 3) or ``whole``."""
+    notes: list[Note] = []
+    for k in range(bars):
+        pc = roman_chord(key, numerals[k % len(numerals)])[0]
+        p = 36 + (pc - 36) % 12
+        spots = {
+            "quarters": [(b, 0.75) for b in (0.0, 1.0, 2.0, 3.0)],
+            "roots": [(0.0, 1.5), (2.0, 1.5)],
+            "whole": [(0.0, 4.0)],
+        }[feel]
+        notes += [
+            {
+                "pitch": p,
+                "start_beat": 4.0 * k + b,
+                "duration_beats": d,
+                "velocity": vel + (6 if b == 0 else 0),
+            }
+            for b, d in spots
+        ]
+    return notes
+
+
+def _tune(r: random.Random, key: str, bars: int, vel: int) -> list[Note]:
+    """``compose_melody`` with its velocities moved around ``vel``."""
+    return [
+        {**n, "velocity": max(1, min(127, n["velocity"] - 94 + vel))}
+        for n in compose_melody(r, key, bars)
+    ]
+
+
+def _clip_notes(clip: Clip, role: str) -> list[Note]:
+    return [dict(n) for n in clip["tracks"][role]]
+
+
+def _track_steps(
+    name: str, device: str, notes: list[Note], bars: int, clip: str
+) -> list[OracleStep]:
+    return [
+        _step("create_track", name=name, kind="midi"),
+        _step("insert_device", track=name, device=device),
+        _step("create_midi_clip", track=name, start_beat=0, length_beats=bars * 4, name=clip),
+        _step("insert_midi_notes", clip=clip, notes=notes),
+    ]
+
+
+def _bank_clips(r: random.Random, kind: str, n: int = 4, **labels: Any) -> list[Clip]:
+    found = clip_bank.clips_for(kind, **labels)
+    r.shuffle(found)
+    return found[:n]
+
+
+def _style_checks(style: str, bars: int, track: str, *, tempo: bool) -> list[Check]:
+    p = _styles()[style]
+    lo, hi = _widen(p["drums"]["density"])
+    vlo, vhi = _widen(p["drums"]["vel_mean"], 0.1)
+    checks = [
+        Check(kind="note_count_at_least", args={"track": track, "n": bars * 4}, critical=True),
+        Check(
+            kind="drum_groove",
+            args={"track": track, "pattern": p["pattern"], "min_share": 0.5},
+            critical=True,
+        ),
+        Check(kind="note_density_in", args={"track": track, "min": lo, "max": hi}, critical=True),
+        Check(
+            kind="clip_at",
+            args={"track": track, "start_beat": 0.0, "length_beats": bars * 4.0},
+            critical=True,
+        ),
+        Check(kind="velocity_mean_in", args={"track": track, "min": vlo, "max": vhi}),
+        Check(
+            kind="has_device",
+            args={"track": track, "device": "drum_kit", "tags_any": p["kit_tags"]},
+        ),
+    ]
+    if tempo:
+        checks.append(
+            Check(kind="tempo_in", args={"min": p["bpm"][0], "max": p["bpm"][1]}, critical=True)
+        )
+    return checks
+
+
+def _bank_beat(r: random.Random, style: str, bars: int, clip: Clip | None) -> list[Note]:
+    return _clip_notes(clip, "drums") if clip else drum_part(r, style, bars)
+
+
+def gen_vague_beat(
+    rng: random.Random, pool: dict[str, list[Any]], used: set[str], clip: Clip | None = None
+) -> Parts:
+    split = pool["split"][0]
+    style, bars = rng.choice(pool["style"]), rng.choice(pool["bars"])
+    word = rng.choice(_styles()[style]["words"][split])
+    salt = rng.getrandbits(32)
+    if clip is not None:
+        style, bars = clip["archetype"], clip["bars"]
+
+    def assemble(c: Clip | None) -> Parts:
+        r = random.Random(salt)
+        p = _styles()[style]
+        bpm = (
+            _bpm_in(r, p["bpm"]) if c is None else int(min(max(c["bpm"], p["bpm"][0]), p["bpm"][1]))
+        )
+        name = r.choice(["Drums", "Beat", "Rhythm"])
+        oracle = [
+            _step("set_transport", tempo_bpm=bpm),
+            *_track_steps(name, p["sounds"]["kit"], _bank_beat(r, style, bars, c), bars, "Beat"),
+        ]
+        return {
+            "vals": {"vibe": word, "bars": str(bars)},
+            "checks": _style_checks(style, bars, "@new.drums", tempo=True),
+            "oracle": oracle,
+            "touchable": ["transport"],
+            "music": [
+                MusicSpec(kind="drums", track="@new.drums"),
+                MusicSpec(kind="style", track="@new.drums", style=style),
+            ],
+            "allowed_new": ["tracks:1", "clips_per_track:1", "device:drum_kit"],
+        }
+
+    parts = assemble(clip)
+    if clip is None and clip_bank.bank_path():
+        parts["alts"] = [
+            assemble(c)
+            for c in _bank_clips(random.Random(salt), "drums", archetype=style, bars=bars)
+        ]
+    return parts
+
+
+def _tonal_oracle(
+    r: random.Random, emotion: str, key: str, bars: int, clip: Clip | None
+) -> tuple[list[OracleStep], list[str]]:
+    e = _emotions()[emotion]
+    target = round(sum(e["tonal"]["vel_mean"]) / 2)
+    preset = e["preset"]
+    if clip is not None:
+        steps: list[OracleStep] = []
+        if "melody" in clip["tracks"]:
+            steps += _track_steps("Lead", preset, _clip_notes(clip, "melody"), bars, "Lead")
+        harmony_notes: list[Note] = []
+        for role in ("chords", "bass"):
+            if role in clip["tracks"]:
+                harmony_notes += _clip_notes(clip, role)
+        if harmony_notes:
+            steps += _track_steps("Harmony", preset, _dedupe(harmony_notes), bars, "Harmony")
+        return steps, ["tracks:2"]
+    numerals = _pick_numerals(r, e["mode"], key, bars)
+    feel = "whole" if e["bpm"][1] <= 95 else "quarters"
+    harmony = _chord_part(key, numerals, bars, target - 6) + _bass_part(
+        key, numerals, bars, target - 4, feel
+    )
+    steps = _track_steps("Lead", preset, _tune(r, key, bars, target), bars, "Tune")
+    steps += _track_steps("Harmony", preset, harmony, bars, "Harmony")
+    return steps, ["tracks:2"]
+
+
+def gen_vague_tonal(
+    rng: random.Random, pool: dict[str, list[Any]], used: set[str], clip: Clip | None = None
+) -> Parts:
+    split = pool["split"][0]
+    emotion, bars = rng.choice(pool["emotion"]), rng.choice(pool["bars"])
+    word = rng.choice(_emotions()[emotion]["words"][split])
+    salt = rng.getrandbits(32)
+    if clip is not None:
+        emotion, bars = clip["mood"], clip["bars"]
+
+    def assemble(c: Clip | None) -> Parts:
+        r = random.Random(salt)
+        e = _emotions()[emotion]
+        key = (
+            r.choice(_MAJOR_KEYS if e["mode"] == "major" else _MINOR_KEYS)
+            if c is None
+            else c["key"]
+        )
+        bpm = _bpm_in(r, e["bpm"])
+        steps, budget = _tonal_oracle(r, emotion, key, bars, c)
+        t = e["tonal"]
+        lo, hi = _widen(t["density"])
+        vlo, vhi = _widen(t["vel_mean"], 0.1)
+        sel = "@new.tonal"
+        checks = [
+            Check(kind="note_count_at_least", args={"track": sel, "n": bars * 6}, critical=True),
+            Check(kind="distinct_pitches_at_least", args={"track": sel, "n": 5}, critical=True),
+            # coherence is a gate; the mode is a prior (EMOPIA+ sad pieces are major 30% of the time)
+            Check(kind="notes_in_any_key", args={"track": sel, "min_share": 0.95}, critical=True),
+            Check(
+                kind="notes_in_any_key",
+                args={"track": sel, "modes": [e["mode"]], "min_share": 0.95},
+            ),
+            Check(kind="note_density_in", args={"track": sel, "min": lo, "max": hi}, critical=True),
+            Check(kind="tempo_in", args={"min": e["bpm"][0], "max": e["bpm"][1]}, critical=True),
+            Check(
+                kind="clip_at",
+                args={"track": sel, "start_beat": 0.0, "length_beats": bars * 4.0},
+                critical=True,
+            ),
+            Check(kind="notes_every_bar", args={"track": sel, "bar_beats": 4.0}, critical=True),
+            Check(kind="velocity_mean_in", args={"track": sel, "min": vlo, "max": vhi}),
+            Check(
+                kind="has_device",
+                args={"track": sel, "device": "simple_synth", "tags_any": e["tags"]},
+            ),
+        ]
+        return {
+            "vals": {"vibe": word, "bars": str(bars)},
+            "checks": checks,
+            "oracle": [_step("set_transport", tempo_bpm=bpm), *steps],
+            "touchable": ["transport"],
+            "music": [MusicSpec(kind="mood", track=sel, mood=emotion)],
+            "allowed_new": [*budget, "clips_per_track:1", "device:simple_synth"],
+        }
+
+    parts = assemble(clip)
+    if clip is None and clip_bank.bank_path():
+        mood = emotion
+        parts["alts"] = [
+            assemble(c)
+            for c in _bank_clips(random.Random(salt), "tonal", bars=bars, mood=mood)
+            if _mode_of(c) == _emotions()[emotion]["mode"]
+        ]
+    return parts
+
+
+def _mode_of(clip: Clip) -> str:
+    return str(clip["key"].split()[1])
+
+
+def gen_vague_sketch(
+    rng: random.Random, pool: dict[str, list[Any]], used: set[str], clip: Clip | None = None
+) -> Parts:
+    split = pool["split"][0]
+    style, bars = rng.choice(pool["style"]), rng.choice(pool["bars"])
+    word = rng.choice(_styles()[style]["words"][split])
+    salt = rng.getrandbits(32)
+    if clip is not None:
+        style, bars = clip["archetype"], clip["bars"]
+
+    def assemble(c: Clip | None) -> Parts:
+        r = random.Random(salt)
+        p = _styles()[style]
+        key = r.choice(_MAJOR_KEYS if p["mode"] == "major" else _MINOR_KEYS)
+        numerals = p["numerals"]
+        bpm = (
+            _bpm_in(r, p["bpm"])
+            if c is None
+            else int(min(max(c["bpm"], p["bpm"][0]), p["bpm"][1]))
+        )
+        feel = {
+            "house_dance": "quarters",
+            "funk_soul": "quarters",
+            "cinematic_ambient": "whole",
+        }.get(style, "roots")
+        chord_vel = 70 if style in ("lofi_hiphop", "jazz_chill", "cinematic_ambient") else 84
+        oracle = [
+            _step("set_transport", tempo_bpm=bpm),
+            *_track_steps(
+                "Drums", p["sounds"]["kit"], _bank_beat(r, style, bars, c), bars, "Beat"
+            ),
+            *_track_steps(
+                "Bass",
+                p["sounds"]["bass"],
+                _bass_part(key, numerals, bars, 84, feel),
+                bars,
+                "Bass",
+            ),
+            *_track_steps(
+                "Chords",
+                p["sounds"]["keys"],
+                _chord_part(key, numerals, bars, chord_vel),
+                bars,
+                "Chords",
+            ),
+        ]
+        checks = _style_checks(style, bars, "@new.drums", tempo=True)
+        checks += [
+            Check(
+                kind="note_count_at_least", args={"track": "@new.bass", "n": bars}, critical=True
+            ),
+            Check(
+                kind="notes_every_bar",
+                args={"track": "@new.bass", "bar_beats": 4.0},
+                critical=True,
+            ),
+            Check(
+                kind="note_count_at_least",
+                args={"track": "@new.tonal", "n": bars * 4},
+                critical=True,
+            ),
+            Check(
+                kind="notes_every_bar",
+                args={"track": "@new.chords", "bar_beats": 4.0},
+                critical=True,
+            ),
+            Check(
+                kind="notes_in_any_key",
+                args={"track": "@new.tonal", "min_share": 0.95},
+                critical=True,
+            ),
+            Check(
+                kind="distinct_pitches_at_least",
+                args={"track": "@new.tonal", "n": 4},
+                critical=True,
+            ),
+            Check(
+                kind="has_device",
+                args={
+                    "track": "@new.bass",
+                    "device": "simple_synth",
+                    "tags_any": p["bass_tags"],
+                },
+            ),
+        ]
+        return {
+            "vals": {"vibe": word, "bars": str(bars)},
+            "checks": checks,
+            "oracle": oracle,
+            "touchable": ["transport"],
+            "music": [
+                MusicSpec(kind="drums", track="@new.drums"),
+                MusicSpec(kind="style", track="@new.drums", style=style),
+                MusicSpec(kind="bass", track="@new.bass", key=key),
+                MusicSpec(kind="chords", track="@new.chords", key=key),
+                MusicSpec(kind="arrangement", track="@new.tonal", key=key),
+            ],
+            "allowed_new": [
+                "tracks:3",
+                "clips_per_track:1",
+                "device:drum_kit",
+                "device:simple_synth",
+            ],
+        }
+
+    parts = assemble(clip)
+    if clip is None and clip_bank.bank_path():
+        parts["alts"] = [
+            assemble(c)
+            for c in _bank_clips(random.Random(salt), "drums", archetype=style, bars=bars)
+        ]
+    return parts
+
+
+def _melody_session(track: str, key: str, bars: int, bpm: int, notes: list[Note]) -> dict[str, Any]:
+    return build_session(
+        [
+            ("set_transport", {"tempo_bpm": bpm}),
+            ("create_track", {"name": track, "kind": "midi"}),
+            ("insert_device", {"track": track, "device": "simple_synth"}),
+            (
+                "create_midi_clip",
+                {"track": track, "start_beat": 0, "length_beats": bars * 4, "name": "Tune"},
+            ),
+            ("insert_midi_notes", {"clip": "Tune", "notes": notes}),
+        ]
+    )
+
+
+def gen_accompany_clip(
+    rng: random.Random, pool: dict[str, list[Any]], used: set[str], clip: Clip | None = None
+) -> Parts:
+    split = pool["split"][0]
+    style, bars = rng.choice(pool["style"]), rng.choice(pool["bars"])
+    part = rng.choice(pool["part"])
+    track = rng.choice(pool["track"])
+    word = rng.choice(_styles()[style]["words"][split])
+    part_text = rng.choice(_PART_TEXT[part][split])
+    salt = rng.getrandbits(32)
+    if clip is not None:
+        bars = clip["bars"]
+
+    def assemble(c: Clip | None) -> Parts:
+        r = random.Random(salt)
+        p = _styles()[style]
+        key = r.choice(_MAJOR_KEYS if p["mode"] == "major" else _MINOR_KEYS)
+        bpm = _bpm_in(r, p["bpm"])
+        tune = _tune(r, key, bars, 90)
+        if c is not None:  # a human tune: its key is the clip's, and the project plays at its tempo
+            key, tune, bpm = c["key"], _clip_notes(c, "melody"), int(min(max(c["bpm"], 60), 180))
+        numerals = _pick_numerals(r, key.split()[1], key, bars)
+        initial = _melody_session(track, key, bars, bpm, tune)
+        kept = Check(kind="existing_notes_kept", args={"track": track}, critical=True)
+        if part == "drums":
+            checks = _style_checks(style, bars, "@new.drums", tempo=False) + [kept]
+            steps = _track_steps(
+                "Drums", p["sounds"]["kit"], drum_part(r, style, bars), bars, "Beat"
+            )
+            music = [MusicSpec(kind="drums", track="@new.drums")]
+            allowed = ["tracks:1", "clips_per_track:1", "device:drum_kit"]
+        elif part == "bass":
+            sel = "@new.bass"
+            checks = [
+                kept,
+                Check(kind="notes_in_key", args={"track": sel, "key": key}, critical=True),
+                Check(kind="note_count_at_least", args={"track": sel, "n": bars}, critical=True),
+                Check(
+                    kind="clip_at",
+                    args={"track": sel, "start_beat": 0.0, "length_beats": bars * 4.0},
+                    critical=True,
+                ),
+                Check(
+                    kind="has_device",
+                    args={"track": sel, "device": "simple_synth", "tags_any": p["bass_tags"]},
+                ),
+            ]
+            steps = _track_steps(
+                "Bass",
+                p["sounds"]["bass"],
+                _bass_part(key, numerals, bars, 88, "roots"),
+                bars,
+                "Bass",
+            )
+            music = [
+                MusicSpec(kind="bass", track="@new.bass", key=key),
+                MusicSpec(kind="arrangement", track="@tonal", key=key),
+            ]
+            allowed = ["tracks:1", "clips_per_track:1", "device:simple_synth"]
+        else:
+            sel = "@new.tonal"
+            checks = [
+                kept,
+                Check(kind="notes_in_key", args={"track": sel, "key": key}, critical=True),
+                Check(
+                    kind="note_count_at_least", args={"track": sel, "n": bars * 3}, critical=True
+                ),
+                Check(
+                    kind="clip_at",
+                    args={"track": sel, "start_beat": 0.0, "length_beats": bars * 4.0},
+                    critical=True,
+                ),
+                Check(
+                    kind="has_device",
+                    args={"track": sel, "device": "simple_synth", "tags_any": p["keys_tags"]},
+                ),
+            ]
+            steps = _track_steps(
+                "Chords", p["sounds"]["keys"], _chord_part(key, numerals, bars, 80), bars, "Chords"
+            )
+            music = [
+                MusicSpec(kind="chords", track=sel, key=key),
+                MusicSpec(kind="arrangement", track="@tonal", key=key),
+            ]
+            allowed = ["tracks:1", "clips_per_track:1", "device:simple_synth"]
+        return {
+            "vals": {"vibe": word, "part_text": part_text, "track": track},
+            "initial": initial,
+            "checks": checks,
+            "oracle": steps,
+            "touchable": [],
+            "music": music,
+            "allowed_new": allowed,
+        }
+
+    parts = assemble(clip)
+    if clip is None and clip_bank.bank_path():
+        parts["alts"] = [
+            assemble(c)
+            for c in _bank_clips(random.Random(salt), "tonal", bars=bars)
+            if "melody" in c["tracks"]
+        ]
+    return parts
+
+
+VAGUE_FAMILIES = ("vague_beat", "vague_tonal", "vague_sketch", "accompany_clip")
+
+
+GENERATORS: dict[str, Callable[..., Parts]] = {
     "session_setup": gen_session_setup,
     "melody_in_key": gen_melody_in_key,
     "four_on_floor_beat": gen_four_on_floor,
@@ -995,24 +1998,30 @@ GENERATORS: dict[str, Callable[[random.Random, dict[str, list[Any]], set[str]], 
     "load_sound": gen_load_sound,
     "remove_device": gen_remove_device,
     "clip_edit": gen_clip_edit,
+    "vague_beat": gen_vague_beat,
+    "vague_tonal": gen_vague_tonal,
+    "vague_sketch": gen_vague_sketch,
+    "accompany_clip": gen_accompany_clip,
+    "style_clip": gen_style_clip,
 }
 
 
-def generate(
-    family: str,
-    seed: int,
-    split: Literal["train", "heldout"] = "train",
+def _oracle_reward(task: Task) -> float:
+    """Reward of running the task's oracle (0 when a call fails)."""
+    from openenv_daw.server.rewards.score import score_episode
+    from openenv_daw.server.sim.session import Session
+
+    initial = Session.restore(task.initial_state) if task.initial_state else Session()
+    backend = SimBackend(Session.restore(initial.snapshot()))  # the backend edits its session
+    for step in task.oracle:
+        if step.tool != "submit" and not backend.call(step.tool, step.args)["ok"]:
+            return 0.0
+    return score_episode(task, initial, backend.session, "done", 0, False).reward
+
+
+def _build_task(
+    family: str, split: Literal["train", "heldout"], seed: int, tpl: dict[str, Any], parts: Parts
 ) -> Task:
-    """Deterministically build a task from (family, split, seed)."""
-    if family == "compositional":
-        return _generate_compositional(seed, split)
-    data = load_family(family)
-    rng = random.Random(f"{family}:{split}:{seed}")
-    templates = [t for t in data["templates"] if t["split"] == split]
-    tpl = rng.choice(templates)
-    used = set(PLACEHOLDER.findall(tpl["text"]))
-    pool = {k: v[split] for k, v in data["slots"].items()}
-    parts = GENERATORS[family](rng, pool, used)
     intent = tpl["text"].format(**parts["vals"])
     promoted = set(tpl.get("critical", []))  # wording the template promises, enforced hard
     for c in parts["checks"]:
@@ -1036,6 +2045,63 @@ def generate(
         expected_status="blocked" if family == "infeasible" else "done",
     )
     return blocked_form(task) if parts.get("blocked") else task
+
+
+def generate(
+    family: str,
+    seed: int,
+    split: Literal["train", "heldout"] = "train",
+    clip: dict[str, Any] | None = None,
+) -> Task:
+    """Deterministically build a task from (family, split, seed). The vague families take a
+    human ``clip`` of the local bank to build the task around (see ``build_bench``); without one
+    they use a bank clip for the oracle (and the starting melody) only when the bank is present
+    and the oracle still earns full reward with it, else procedural material."""
+    if family == "compositional":
+        return _generate_compositional(seed, split)
+    data = load_family(family)
+    rng = random.Random(f"{family}:{split}:{seed}")
+    templates = [t for t in data["templates"] if t["split"] == split]
+    tpl = rng.choice(templates)
+    used = set(PLACEHOLDER.findall(tpl["text"]))
+    pool = {k: v[split] for k, v in data["slots"].items()}
+    if family in VAGUE_FAMILIES:
+        parts = GENERATORS[family](rng, pool, used, clip=clip)
+    else:
+        parts = GENERATORS[family](rng, pool, used)
+    task = _build_task(family, split, seed, tpl, parts)
+    for alt in parts.get("alts", []):
+        candidate = _build_task(family, split, seed, tpl, {**parts, **alt})
+        if _oracle_reward(candidate) >= 0.999:
+            return candidate
+    return task
+
+
+def build_bench(clips: list[dict[str, Any]]) -> list[Task]:
+    """The mood/style bench: one task per held-out (bench split) human clip, phrased with
+    heldout wording. Drum clips become ``vague_beat`` tasks whose oracle is the human clip,
+    emotion-labelled tonal clips ``vague_tonal`` tasks (oracle: the human clip), and every
+    melody a ``accompany_clip`` task that starts from the human tune. The human oracle may not
+    earn full reward: its reward is the reference a model is read against."""
+    out: list[Task] = []
+    for n, c in enumerate(sorted(clips, key=lambda c: c["id"])):
+        fams = (
+            ["vague_beat"]
+            if c["kind"] == "drums"
+            else (["vague_tonal"] if "mood" in c else [])
+            + (["accompany_clip"] if "melody" in c["tracks"] else [])
+        )
+        for fam in fams:
+            task = generate(fam, n, "heldout", clip=c)
+            out.append(
+                task.model_copy(
+                    update={
+                        "task_id": f"bench-{fam}-{c['id'].replace(':', '-')}",
+                        "tags": [*task.tags, "bench", c["source"]],
+                    }
+                )
+            )
+    return out
 
 
 def difficulty(n_calls: int, parts: int = 1) -> str:

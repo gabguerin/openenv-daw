@@ -1,12 +1,18 @@
 """Build the fixed heldout split (unseen templates + unseen slot values) as JSONL.
 
 uv run python scripts/build_heldout.py [out.jsonl]   # default: server/tasks/heldout.jsonl
+
+Built without the local human clip bank (it is forced off below), so the public file is
+reproducible and carries only procedural material.
 """
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
+
+os.environ["OPENENV_DAW_CLIPS"] = os.devnull  # not a file: no bank (see server/tasks/clips.py)
 
 from openenv_daw.server.tasks.generators import families, generate
 
@@ -26,6 +32,11 @@ PER_FAMILY = {  # at least 15 per family, so per-family rates have a usable inte
     "load_sound": 15,
     "remove_device": 15,
     "clip_edit": 15,
+    "vague_beat": 15,
+    "vague_tonal": 15,
+    "vague_sketch": 15,
+    "accompany_clip": 18,
+    "style_clip": 15,
 }
 
 

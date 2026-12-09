@@ -117,8 +117,10 @@ def reply_failure(reply: agent.ModelReply) -> str | None:
 
 
 def format_model_reply(reply: agent.ModelReply, last: dict[str, Any]) -> str:
-    """Markdown for an executed model step: its text, the call and the tool result."""
+    """Markdown for an executed model step: optional thinking, text, the call and tool result."""
     parts: list[str] = []
+    if reply.thinking:
+        parts.append(f"<details><summary>Thinking</summary>\n\n{reply.thinking}\n\n</details>")
     if reply.text:
         parts.append(reply.text)
     parts.append(f"`{reply.tool}`\n```json\n{json.dumps(reply.args, indent=2)}\n```")

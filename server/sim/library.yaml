@@ -14,129 +14,166 @@ items:
     name: Sub Bass
     kind: preset
     base: simple_synth
-    tags: [bass, sub, low, deep, 808]
+    tags: [bass, sub, low, deep, 808, dark, heavy, lofi, house]
     overrides: {waveform: 0.625, cutoff: 0.45, resonance: 0.0, attack: 0.1, release: 0.4}
   hip_hop_bass:
     name: Hip-Hop Bass
     kind: preset
     base: simple_synth
-    tags: [bass, hip-hop, rap, trap, low]
+    tags: [bass, hip-hop, rap, trap, low, lofi, chill, dark, groove]
     overrides: {waveform: 0.375, cutoff: 0.5, resonance: 0.1, attack: 0.05, release: 0.35}
   pixel_bass:
     name: Pixelated Bass
     kind: preset
     base: simple_synth
-    tags: [bass, chiptune, 8-bit, retro, square]
+    tags: [bass, chiptune, 8-bit, retro, square, playful, bright, upbeat]
     overrides: {waveform: 0.375, cutoff: 0.65, resonance: 0.2, attack: 0.02, release: 0.2}
   growl_bass:
     name: Growl Bass
     kind: preset
     base: simple_synth
-    tags: [bass, dubstep, aggressive, saw, dirty]
+    tags: [bass, dubstep, aggressive, saw, dirty, dark, tense, house, dance]
     overrides: {waveform: 0.125, cutoff: 0.55, resonance: 0.55, detune: 0.3, release: 0.3}
   robot_lead:
     name: Robot Lead
     kind: preset
     base: simple_synth
-    tags: [lead, synth, robot, electronic, square]
+    tags: [lead, synth, robot, electronic, square, playful, tense, dance]
     overrides: {waveform: 0.375, cutoff: 0.8, resonance: 0.35, attack: 0.05, release: 0.3}
   bright_lead:
     name: Bright Lead
     kind: preset
     base: simple_synth
-    tags: [lead, synth, bright, saw, melody]
+    tags: [lead, synth, bright, saw, melody, bright, upbeat, happy, dance, pop]
     overrides: {waveform: 0.125, cutoff: 0.9, resonance: 0.15, detune: 0.2, release: 0.35}
   soft_lead:
     name: Soft Lead
     kind: preset
     base: simple_synth
-    tags: [lead, soft, mellow, smooth, melody]
+    tags: [lead, soft, mellow, smooth, melody, calm, sad, melancholic, lofi, jazz]
     overrides: {waveform: 0.875, cutoff: 0.6, resonance: 0.05, attack: 0.2, release: 0.45}
   warm_pad:
     name: Warm Pad
     kind: preset
     base: simple_synth
-    tags: [pad, warm, ambient, soft, atmosphere]
+    tags: [pad, warm, ambient, soft, atmosphere, calm, warm, relaxed, lofi, sad]
     overrides: {waveform: 0.125, cutoff: 0.5, resonance: 0.1, attack: 0.7, release: 0.8, detune: 0.25}
   glass_pad:
     name: Glass Pad
     kind: preset
     base: simple_synth
-    tags: [pad, glass, bright, shimmer, ambient]
+    tags: [pad, glass, bright, shimmer, ambient, calm, dreamy, cold, sad]
     overrides: {waveform: 0.625, cutoff: 0.85, resonance: 0.2, attack: 0.6, release: 0.85}
   string_pad:
     name: Strings Pad
     kind: preset
     base: simple_synth
-    tags: [pad, strings, orchestral, lush, ensemble]
+    tags: [pad, strings, orchestral, lush, ensemble, sad, melancholic, cinematic, dark, warm]
     overrides: {waveform: 0.125, cutoff: 0.65, resonance: 0.0, attack: 0.55, release: 0.7, detune: 0.4}
   perc_pluck:
     name: Perc Pluck
     kind: preset
     base: simple_synth
-    tags: [pluck, percussive, short, guitar, plucked]
+    tags: [pluck, percussive, short, guitar, plucked, bright, upbeat, funk, playful]
     overrides: {waveform: 0.875, cutoff: 0.7, resonance: 0.25, attack: 0.0, release: 0.15}
   harp_pluck:
     name: Harp Pluck
     kind: preset
     base: simple_synth
-    tags: [pluck, harp, soft, plucked, arpeggio]
+    tags: [pluck, harp, soft, plucked, arpeggio, calm, gentle, dreamy, sad]
     overrides: {waveform: 0.625, cutoff: 0.75, resonance: 0.05, attack: 0.0, release: 0.3}
   electric_keys:
     name: Electric Keys
     kind: preset
     base: simple_synth
-    tags: [keys, piano, electric, rhodes, chords]
+    tags: [keys, piano, electric, rhodes, chords, warm, jazz, soul, lofi, chill, mellow]
     overrides: {waveform: 0.625, cutoff: 0.7, resonance: 0.05, attack: 0.02, release: 0.4}
   fuzzy_keys:
     name: Fuzzy Analog Keys
     kind: preset
     base: simple_synth
-    tags: [keys, analog, fuzzy, warm, chords]
+    tags: [keys, analog, fuzzy, warm, chords, lofi, dusty, warm, funk, soul]
     overrides: {waveform: 0.125, cutoff: 0.55, resonance: 0.2, attack: 0.03, release: 0.4, detune: 0.2}
   bell_keys:
     name: Bell Keys
     kind: preset
     base: simple_synth
-    tags: [keys, bell, bright, piano, mallet]
+    tags: [keys, bell, bright, piano, mallet, bright, happy, calm, sad, gentle]
     overrides: {waveform: 0.875, cutoff: 0.9, resonance: 0.0, attack: 0.0, release: 0.5}
   rhythmic_synth:
     name: Brass Stab
     kind: preset
     base: simple_synth
-    tags: [synth, rhythmic, brass, horn, stab]
+    tags: [synth, rhythmic, brass, horn, stab, funk, upbeat, dance, house]
     overrides: {waveform: 0.125, cutoff: 0.6, resonance: 0.3, attack: 0.1, release: 0.25}
   wobble_synth:
     name: Wobble Synth
     kind: preset
     base: simple_synth
-    tags: [synth, wobble, electronic, movement]
+    tags: [synth, wobble, electronic, movement, tense, dark, dance]
     overrides: {waveform: 0.125, cutoff: 0.4, resonance: 0.6, detune: 0.15, release: 0.3}
+  # --- style presets (added for mood/style requests: "funk bass", "jazz drums", "dark pad") --
+  funk_bass:
+    name: Funk Bass
+    kind: preset
+    base: simple_synth
+    tags: [bass, funk, soul, groove, upbeat, plucky, bright]
+    overrides: {waveform: 0.375, cutoff: 0.6, resonance: 0.3, attack: 0.0, release: 0.15}
+  dark_pad:
+    name: Dark Pad
+    kind: preset
+    base: simple_synth
+    tags: [pad, dark, tense, cold, cinematic, minor, atmosphere]
+    overrides: {waveform: 0.125, cutoff: 0.3, resonance: 0.15, attack: 0.75, release: 0.85, detune: 0.35}
+  mellow_keys:
+    name: Mellow Keys
+    kind: preset
+    base: simple_synth
+    tags: [keys, mellow, jazz, chill, lofi, warm, soft, relaxed, sad, chords]
+    overrides: {waveform: 0.875, cutoff: 0.45, resonance: 0.0, attack: 0.03, release: 0.5}
   # --- drum kits (drum_kit) -------------------------------------------------------------------
   kit_808:
     name: 808 Core Kit
     kind: preset
     base: drum_kit
-    tags: [drums, kit, 808, trap, hip-hop, electronic]
+    tags: [drums, kit, 808, trap, hip-hop, electronic, dark, house, dance, lofi]
     overrides: {kick_level: 0.9, snare_level: 0.75, hat_level: 0.65, decay: 0.7}
   kit_acoustic:
     name: Acoustic Kit
     kind: preset
     base: drum_kit
-    tags: [drums, kit, acoustic, live, natural, rock]
+    tags: [drums, kit, acoustic, live, natural, rock, rock, pop, jazz, funk, soul, live]
     overrides: {kick_level: 0.8, snare_level: 0.85, hat_level: 0.7, decay: 0.45}
   kit_thicket:
     name: Thicket Kit
     kind: preset
     base: drum_kit
-    tags: [drums, kit, punchy, tight, electronic]
+    tags: [drums, kit, punchy, tight, electronic, house, dance, tight, funk]
     overrides: {kick_level: 0.85, snare_level: 0.8, hat_level: 0.6, decay: 0.3}
   kit_lofi:
     name: Lo-Fi Kit
     kind: preset
     base: drum_kit
-    tags: [drums, kit, lofi, dusty, chill, hip-hop]
+    tags: [drums, kit, lofi, dusty, chill, hip-hop, mellow, relaxed, sad, jazz]
     overrides: {kick_level: 0.75, snare_level: 0.7, hat_level: 0.55, decay: 0.5}
+  kit_funk:
+    name: Funk Kit
+    kind: preset
+    base: drum_kit
+    tags: [drums, kit, funk, soul, groove, tight, dry, upbeat]
+    overrides: {kick_level: 0.8, snare_level: 0.9, hat_level: 0.75, decay: 0.25}
+  kit_jazz:
+    name: Jazz Brush Kit
+    kind: preset
+    base: drum_kit
+    tags: [drums, kit, jazz, brushes, soft, swing, mellow, chill, calm]
+    overrides: {kick_level: 0.45, snare_level: 0.5, hat_level: 0.6, decay: 0.55}
+  kit_house:
+    name: House Kit
+    kind: preset
+    base: drum_kit
+    tags: [drums, kit, house, dance, club, four-on-the-floor, electronic, upbeat]
+    overrides: {kick_level: 0.95, snare_level: 0.6, hat_level: 0.8, decay: 0.35}
   # --- effect presets (catalog effects) -------------------------------------------------------
   reverb_hall:
     name: Large Hall

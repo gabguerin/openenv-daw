@@ -72,7 +72,7 @@ class SimBackend:
             args = {k: v for k, v in args.items() if not k.startswith("_")}
             try:
                 return getattr(ops, tool)(self._session, **args)
-            except TypeError as e:  # bad or missing arguments
+            except (TypeError, ValueError, AttributeError) as e:  # bad or malformed arguments
                 raise DawError("invalid_args", str(e)) from None
         except DawError as e:
             return e.to_result()

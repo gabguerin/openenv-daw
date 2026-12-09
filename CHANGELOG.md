@@ -26,6 +26,26 @@ First release, not yet published. This section describes the current feature set
   with difficulty tags.
 - **Task families** `remove_device` and `clip_edit` exercise `delete_device` and `update_midi_clip`;
   the held-out set is 242 tasks (the first 212 are unchanged).
+- **Vague mood and style requests**: four families, `vague_beat` ("a lofi beat"), `vague_tonal`
+  ("something dark"), `vague_sketch` (drums, bass and chords) and `accompany_clip` (a part that fits
+  an existing tune), 63 new held-out tasks (the first 242 lines of `heldout.jsonl` are unchanged,
+  305 in all). The model picks tempo, key, sounds and track names, so checks use role selectors
+  (`@drums`, `@tonal`, `@bass`, `@new.<role>`) and `allowed_new` carries `tracks:<n>` and
+  `clips_per_track:<n>` budgets instead of names. New checks: `tempo_in`, `notes_in_any_key`,
+  `note_density_in`, `velocity_mean_in`, `drum_groove`. `MusicSpec` gains `mood` and `style` kinds
+  scored by `mood_alignment_score` against `server/tasks/mood_profiles.yaml` (bands measured on
+  human clips); `drums_score` is recalibrated on the Groove MIDI Dataset (median 0.94). The
+  library gains `kit_funk`, `kit_jazz`, `kit_house`, `funk_bass`, `dark_pad`, `mellow_keys` and
+  mood and style tags.
+- **Human clip bank (local, opt-in)**: `scripts/build_human_clips.py` (optional extra `corpus`)
+  cleans 4 and 8 bar clips of the Groove MIDI Dataset (CC BY 4.0), EMOPIA+ (non-commercial) and
+  POP909 into `outputs/corpora/human_clips.jsonl` and builds `outputs/bench/mood_style_bench.jsonl`.
+  Clips are never committed or redistributed (`server/tasks/clip_manifest.yaml` records sources,
+  hashes and licences). With `OPENENV_DAW_CLIPS` set (or the default path present) the vague
+  families use them for oracles and starting tunes; without them everything is procedural, so
+  `heldout.jsonl` and CI do not depend on them.
+- **Reference melodies**: `scripts/build_reference_melodies.py` fetches the Nottingham tunes from
+  their upstream ABC source instead of a GPL mirror; the fixture is regenerated.
 - **Held-out v9**: train and held-out share all 24 keys; `compositional` tasks carry a meter that
   sets clip lengths; plugin requests call `list_devices` before `blocked`; `instructions.md` states
   scale and roman-numeral semitone conventions and that instrument tracks are `kind="midi"`.

@@ -26,18 +26,37 @@ from openenv.core.rubrics import Gate, Rubric
 from openenv_daw.server.sim.session import Session
 from openenv_daw.server.tasks.model import Task
 
-from .checks import _progress_notes_in_key, check_progress, run_check
+from .checks import (
+    _key_fit,
+    _progress_notes_in_key,
+    _progress_notes_in_key_ratio,
+    check_progress,
+    run_check,
+)
 from .damage import damage_violations, extraneous_violations
-from .musicality import musicality
+from .musicality import is_fingerprint_style, musicality
 
 ERROR_PENALTY = 0.02
 ERROR_PENALTY_CAP = 0.2
 EXTRANEOUS_PENALTY = 0.15
 EXTRANEOUS_PENALTY_CAP = 0.5
 MUSIC_WEIGHT = 0.2  # share of the reward that musicality can earn (once the gates passed)
+STYLE_MUSIC_WEIGHT = 0.45  # stronger continuous musicality weight on style_clip tasks in GRPO
 MUSIC_FULL = 0.8  # musicality at which the bonus saturates (the oracle reaches it)
 SHAPED_MUSIC_FULL = 0.95  # the training reward keeps rewarding musicality beyond MUSIC_FULL
-SHAPED_PARTIAL_CAP = 0.5  # a failed critical check earns at most this, below any gated pass
+SHAPED_PARTIAL_CAP = 0.45  # a failed critical check earns at most this, strictly below PASS_FLOOR
+PASS_FLOOR = 0.55  # minimum shaped reward once all hard gates & critical checks pass
+
+# True preservation checks (NOT coincidental defaults like 120 BPM satisfying tempo_in)
+PRESERVATION_CHECKS = frozenset(
+    {
+        "existing_notes_kept",
+        "existing_notes_kept_except",
+        "clip_kept",
+        "clip_notes_kept",
+        "state_unchanged",
+    }
+)
 
 
 def extraneous_penalty(n: int) -> float:
@@ -69,6 +88,8 @@ class EpisodeFacts:
     check_initial: list[bool] = field(default_factory=list)  # each check on the initial session
     check_progress: list[float] = field(default_factory=list)  # 1.0 passed, else graded share
     unchanged: bool = False  # the final session equals the initial one
+    has_style_music: bool = False  # True when task.music uses style-fingerprint scoring
+    redundant_reads: int = 0  # duplicate read calls with identical session state
 
     @property
     def status_ok(self) -> bool:
@@ -79,16 +100,27 @@ class EpisodeFacts:
 
 
 def measure_episode(
-    task: Task, initial: Session, final: Session, status: str | None, error_count: int
+    task: Task,
+    initial: Session,
+    final: Session,
+    status: str | None,
+    error_count: int,
+    redundant_reads: int = 0,
 ) -> EpisodeFacts:
     results = [run_check(c.kind, final, initial, c.args) for c in task.checks]
-    in_key = {
-        c.args["track"]: _progress_notes_in_key(final, c.args)
-        for c in task.checks
-        if c.kind == "notes_in_key"
-    }
+    in_key: dict[str, float] = {}
+    for c in task.checks:
+        if c.kind == "notes_in_key":
+            in_key[c.args["track"]] = _progress_notes_in_key(final, c.args, initial)
+        elif c.kind == "notes_in_key_ratio":
+            in_key[c.args["track"]] = _progress_notes_in_key_ratio(final, c.args, initial)
+        elif c.kind == "notes_in_any_key":
+            in_key[c.args["track"]] = _key_fit(final, initial, c.args)
     status_wrong = status != task.expected_status
-    music, detail = (None, {}) if status_wrong else musicality(task.music, final)
+    music, detail = (None, {}) if status_wrong else musicality(task.music, final, initial)
+    has_style = any(
+        m.kind == "style" and is_fingerprint_style(getattr(m, "style", None)) for m in task.music
+    )
     return EpisodeFacts(
         check_kinds=[c.kind for c in task.checks],
         check_results=results,
@@ -105,6 +137,8 @@ def measure_episode(
             check_progress(c.kind, final, initial, c.args, in_key) for c in task.checks
         ],
         unchanged=run_check("state_unchanged", final, initial, {}),
+        has_style_music=has_style,
+        redundant_reads=redundant_reads,
     )
 
 
@@ -177,10 +211,10 @@ class NoExtraneous(_Leaf):
 
 
 class ErrorFree(_Leaf):
-    """1 - 0.02 per tool error, capped at 0.2 off."""
+    """1 - 0.02 per tool error or redundant unchanged-state read, capped at 0.2 off."""
 
     def score(self, facts: dict[str, Any]) -> float:
-        return 1.0 - error_penalty(facts["error_count"])
+        return 1.0 - error_penalty(facts["error_count"] + facts.get("redundant_reads", 0))
 
 
 class Musicality(_Leaf):
@@ -222,21 +256,26 @@ class Correctness(Rubric):
 class MusicBlend(Rubric):
     """``(1 - W) * correctness + W * musicality`` for musical tasks, else correctness."""
 
-    def __init__(self, music_full: float | None = None) -> None:
+    def __init__(self, music_full: float | None = None, *, shaped: bool = False) -> None:
         super().__init__()
         self.correctness = Correctness()
         self.music = Musicality(music_full)
+        self.shaped = shaped
 
     def validation_config(self) -> dict[str, Any]:
-        return {"music_weight": MUSIC_WEIGHT, "music_full": self.music.music_full or MUSIC_FULL}
+        return {
+            "music_weight": MUSIC_WEIGHT,
+            "style_music_weight": STYLE_MUSIC_WEIGHT,
+            "music_full": self.music.music_full or MUSIC_FULL,
+        }
 
     def forward(self, action: Any, observation: Any) -> float:
         correct = self.correctness(action, observation)
         music = self.music(action, observation)
         facts = _facts(observation)
-        w = MUSIC_WEIGHT
-        if facts is None or facts["musicality"] is None or w <= 0:
+        if facts is None or facts["musicality"] is None or MUSIC_WEIGHT <= 0:
             return correct
+        w = STYLE_MUSIC_WEIGHT if (self.shaped and facts.get("has_style_music")) else MUSIC_WEIGHT
         return (1 - w) * correct + w * music
 
 
@@ -265,13 +304,15 @@ class PartialProgress(Rubric):
             return 0.0
         goal: list[float] = []
         kept: list[float] = []
-        for ok, prog, was in zip(
+        for kind, ok, prog, was in zip(
+            facts["check_kinds"],
             facts["check_results"],
             facts["check_progress"],
             facts["check_initial"],
             strict=True,
         ):
-            (kept if was else goal).append(float(ok) if was else prog)
+            is_pres = (kind in PRESERVATION_CHECKS and was) or (kind == "has_device" and was)
+            (kept if is_pres else goal).append(float(ok) if is_pres else prog)
         goal_mean = sum(goal) / len(goal) if goal else 1.0
         kept_mean = sum(kept) / len(kept) if kept else 1.0
         return SHAPED_PARTIAL_CAP * goal_mean * kept_mean * correct
@@ -293,7 +334,7 @@ class DawRubric(Rubric):
         if shaped:
             self.progress = PartialProgress()
             music_full = music_full or SHAPED_MUSIC_FULL
-        self.quality = MusicBlend(music_full)
+        self.quality = MusicBlend(music_full, shaped=shaped)
 
     def validation_config(self) -> dict[str, Any]:
         return {}
@@ -310,7 +351,12 @@ class DawRubric(Rubric):
         if status == 0.0 or safety == 0.0:
             return 0.0
         if self.shaped:
-            # passing every critical check never pays less than failing one
+            # Passing all checks (full success) always clears PASS_FLOOR (> SHAPED_PARTIAL_CAP);
+            # passing all critical checks with a failed optional check never pays less than partial.
+            facts = _facts(observation)
+            all_ok = facts is not None and all(facts["check_results"]) and not facts["extraneous"]
+            if all_ok:
+                return round(max(PASS_FLOOR, quality, partial), 6)
             return round(max(quality, partial) if critical == 1.0 else partial, 6)
         if critical == 0.0:
             return 0.0
@@ -366,8 +412,9 @@ def score_episode(
     calls: int = 0,
     read_first: bool | None = None,
     rubric: DawRubric | None = None,
+    redundant_reads: int = 0,
 ) -> EpisodeScore:
-    facts = measure_episode(task, initial, final, status, error_count)
+    facts = measure_episode(task, initial, final, status, error_count, redundant_reads)
     rubric = rubric or DawRubric()
     reward = rubric(None, Observation(done=True, metadata={"facts": facts.as_dict()}))
     assert isinstance(reward, float)

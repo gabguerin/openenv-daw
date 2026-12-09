@@ -1,6 +1,7 @@
 """Build tests/fixtures/reference_melodies.json: folk melodies for calibrating the musicality
-heuristics, converted from the Nottingham Music Database (ABC; a public folk-tune collection,
-https://github.com/jukedeck/nottingham-dataset).
+heuristics, converted from the ABC version of the Nottingham Music Database
+(https://abc.sourceforge.net/NMD/). Fetched from upstream, not from the GPL-3.0 jukedeck mirror,
+and without the Ashover collection (its rights stay with Mick Peat).
 
 uv run python scripts/build_reference_melodies.py [n=50]
 
@@ -16,8 +17,8 @@ import urllib.request
 from fractions import Fraction
 from pathlib import Path
 
-BASE = "https://raw.githubusercontent.com/jukedeck/nottingham-dataset/master/ABC_cleaned/"
-FILES = ["ashover", "hpps", "jigs", "morris", "playford", "reelsa-c", "reelsd-g", "reelsh-l"]
+BASE = "https://abc.sourceforge.net/NMD/nmd/"
+FILES = ["hpps", "jigs", "morris", "playford", "reelsa-c", "reelsd-g", "reelsh-l"]
 LETTERS = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
 SHARPS = ["F", "C", "G", "D", "A", "E", "B"]
 FLATS = ["B", "E", "A", "D", "G", "C", "F"]
@@ -167,11 +168,11 @@ def parse(tune: str) -> dict | None:
 def main(n: int = 50) -> None:
     out = []
     for f in FILES:
-        raw = urllib.request.urlopen(BASE + f + ".abc", timeout=30).read().decode("latin-1")
+        raw = urllib.request.urlopen(BASE + f + ".txt", timeout=30).read().decode("latin-1")
         for tune in re.split(r"\n\s*\n(?=X:)", raw):
             p = parse(tune)
             if p and 8 <= len(p["notes"]):
-                p["source"] = f"Nottingham Music Database: {f}.abc"
+                p["source"] = f"Nottingham Music Database: {f}.txt"
                 out.append(p)
     step = max(1, len(out) // n)
     chosen = out[::step][:n]
@@ -181,8 +182,8 @@ def main(n: int = 50) -> None:
         json.dumps(
             {
                 "provenance": "First sections of folk tunes from the Nottingham Music Database "
-                "(public folk-tune collection; ABC transcriptions by Eric Foxley), "
-                "https://github.com/jukedeck/nottingham-dataset. Converted by "
+                "(Eric Foxley; ABC version by James Allwright and Seymour Shlien), "
+                "https://abc.sourceforge.net/NMD/. Converted by "
                 "scripts/build_reference_melodies.py: pitch, start and duration in quarter-note beats.",
                 "melodies": chosen,
             },

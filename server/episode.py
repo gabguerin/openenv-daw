@@ -3,11 +3,13 @@ limits, step log and terminal scoring."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from typing import Any
 
 from openenv_daw.server.backends import Backend, SimBackend
 from openenv_daw.server.rewards.score import DawRubric, EpisodeScore, score_episode
+from openenv_daw.server.sim.errors import DawError
 from openenv_daw.server.sim.session import Session
 from openenv_daw.server.tasks.model import Task
 
@@ -35,6 +37,8 @@ class Episode:
         self.step_count = 0
         self.consecutive_errors = 0
         self.error_count = 0
+        self.redundant_reads = 0
+        self._seen_reads: set[tuple[str, str, str]] = set()
         self.step_log: list[dict[str, Any]] = []
         self.submitted: tuple[str, str] | None = None
         self.done = False
@@ -42,6 +46,10 @@ class Episode:
         self.score: EpisodeScore | None = None
 
     def on_submit(self, status: str, reason: str) -> dict[str, Any]:
+        if status not in ("done", "blocked"):
+            return DawError(
+                "invalid_args", f"submit status must be 'done' or 'blocked', got {status!r}"
+            ).to_result()
         self.submitted = (status, reason)
         return {
             "ok": True,
@@ -66,6 +74,16 @@ class Episode:
         else:
             err = None
         self.step_count += 1
+        if err is None and tool in READ_TOOLS:
+            sig = (
+                tool,
+                json.dumps(arguments, sort_keys=True, default=str),
+                self.backend.session.state_hash(),
+            )
+            if sig in self._seen_reads:
+                self.redundant_reads += 1
+            else:
+                self._seen_reads.add(sig)
         self.step_log.append(
             {
                 "step": self.step_count,
@@ -114,6 +132,7 @@ class Episode:
             calls=len(steps),
             read_first=read_first,
             rubric=self.rubric,
+            redundant_reads=self.redundant_reads,
         )
         self.done, self.termination = True, why
         return why
@@ -143,4 +162,8 @@ class Episode:
             data = self.backend.call(tool, arguments)
         self.record(tool, arguments, data)
         self.after_step()
+        if not self.done and isinstance(data, dict):
+            rem = self.max_steps - self.step_count
+            if 0 < rem <= 3:
+                data = {**data, "steps_remaining": rem}
         return data

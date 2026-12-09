@@ -43,7 +43,7 @@ and reward update.*
   seed gives the same task and the same state hash.
 - **Verifiable rewards.** Every task has checks and an oracle solution that scores 1.0, so a
   reward bug shows up as a failing test.
-- **Ready for RL and SFT.** A TRL environment and a 242-task held-out benchmark are
+- **Ready for RL and SFT.** A TRL environment and a 305-task held-out benchmark are
   included.
 
 ## Try it in 60 seconds
@@ -125,7 +125,7 @@ Tasks come in families, from simple to compositional:
 | `infeasible` | About 10% of tasks: the right answer is `submit("blocked")`. |
 
 Difficulty tags `L1` to `L3`. Train tasks are generated from seeds; the held-out set
-`heldout.jsonl` has 242 tasks with unseen templates and values.
+`heldout.jsonl` has 305 tasks with unseen templates and values.
 
 ## How scoring works
 
@@ -167,16 +167,16 @@ trainer.train()
 
 ## Benchmark and baselines
 
-The held-out split (`split="heldout"`, 242 tasks, 15 families, levels `L1` to `L3`) uses templates
-and values that never appear in `train`; 29 tasks (12%) are infeasible, so the right answer is
+The held-out split (`split="heldout"`, 305 tasks, 19 families, levels `L1` to `L3`) uses templates
+and values that never appear in `train`; 29 tasks (9.5%) are infeasible, so the right answer is
 `submit("blocked")`. Scripted policies bound the scale:
 
 | Policy | Success | Mean reward |
 |---|---|---|
-| Oracle (reference solution) | 242/242 | 1.000 |
-| Do nothing | 0/242 | 0.000 |
-| `submit("done")` without edits | 0/242 | 0.000 |
-| `submit("blocked")` always | 29/242 (12.0%) | 0.120 |
+| Oracle (reference solution) | 305/305 | 1.000 |
+| Do nothing | 0/305 | 0.000 |
+| `submit("done")` without edits | 0/305 | 0.000 |
+| `submit("blocked")` always | 29/305 (9.5%) | 0.095 |
 
 No feasible task is solved by doing nothing, and every oracle scores 1.0. As a learned reference, a
 LoRA-SFT `LFM3-1.7B` student solved 102/212 (48.1%) of an earlier 212-task version of this split
@@ -228,7 +228,7 @@ server), `pip install git+https://huggingface.co/spaces/<owner>/openenv-daw` and
 - [Model weights (`gabguerin/openenv-daw-lfm3-1.7b-sft`)](https://huggingface.co/gabguerin/openenv-daw-lfm3-1.7b-sft):
   fine-tuned `LFM3-1.7B` SFT checkpoint (80.2% on held-out v9).
 - [Task dataset (`gabguerin/openenv-daw-tasks`)](https://huggingface.co/datasets/gabguerin/openenv-daw-tasks):
-  4,096 train tasks and 242 held-out tasks with checks and reference oracles.
+  4,096 train tasks and 242 held-out tasks (v9; the repository's held-out set has since grown to 305) with checks and reference oracles.
 - [Design](https://github.com/gabguerin/openenv-daw/blob/main/docs/design.md): simulator, sounds and
   plugins, foreign objects, task families, scoring details.
 - [Writing an adapter](https://github.com/gabguerin/openenv-daw/blob/main/docs/design.md#writing-an-adapter):
