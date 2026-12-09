@@ -20,8 +20,9 @@ if TYPE_CHECKING:  # httpx is only needed by ``next_call`` (the browser bundle h
 HF_ROUTER_URL = "https://router.huggingface.co/v1"
 DEFAULT_LOCAL_URL = "http://127.0.0.1:8080/v1"
 DEFAULT_LOCAL_MODEL = "default_model"
-DEFAULT_SPACE_MODEL = "gabguerin/openenv-daw-qwen35-4b-sft-r0"
+DEFAULT_SPACE_MODEL = "gabguerin/openenv-daw-qwen35-4b-grpo-r0"
 SPACE_MODEL_CHOICES = (
+    "gabguerin/openenv-daw-qwen35-4b-grpo-r0",
     "gabguerin/openenv-daw-qwen35-4b-sft-r0",
     "gabguerin/openenv-daw-lfm3-1.7b-sft",
     "Qwen/Qwen3-32B",
