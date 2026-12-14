@@ -21,8 +21,12 @@ def test_audition_every_library_item_emits_sound(item_id: str):
     assert pcm.dtype == np.int16
     assert pcm.ndim == 2 and pcm.shape[1] == 2
     assert pcm.shape[0] > sr // 2
-    peak = int(np.max(np.abs(pcm.astype(np.int32))))
-    assert peak > 100, f"library item {item_id!r} rendered near-silent (peak={peak})"
+    f = pcm.astype(np.float64) / 32767.0
+    rms = float(np.sqrt(np.mean(f * f)))
+    peak = float(np.max(np.abs(f)))
+    min_rms = 0.015 if item_id == "drum_rack_empty" else 0.025
+    assert rms >= min_rms, f"library item {item_id!r} too quiet (rms={rms:.4f}, peak={peak:.3f})"
+    assert peak <= 0.99, f"library item {item_id!r} clipping (peak={peak:.3f})"
 
 
 @pytest.mark.parametrize("device_id", ALL_CATALOG_IDS)

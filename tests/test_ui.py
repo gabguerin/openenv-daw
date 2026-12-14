@@ -143,10 +143,11 @@ def test_track_diff_flags_new_and_changed():
 def test_arrangement_markers_for_foreign_and_damage():
     from openenv_daw.server.sim.session import Track
 
-    s = Session()
+    s = Session(tempo_bpm=108.0, time_signature=(3, 4))
     s.tracks.append(Track(id="trk_1", name="Bus", kind="group"))
     s.tracks.append(Track(id="trk_2", name="Keys", kind="midi"))
     html = render.arrangement_html(s, s, None, "trk_2", ["extra clip on Keys"])
+    assert "108 BPM · 3/4" in html
     assert "ds-foreign" in html and "🔒" in html
     assert html.count("ds-dmg") == 2 and 'data-track="trk_2"' in html
 
@@ -435,6 +436,8 @@ async def test_sandbox_multi_turn_model_testing():
     ok1, msg1 = await step_sandbox_with_model(sess, "Set tempo to 90 BPM", cfg, [], caller=fake_caller)
     assert ok1 and sess.sandbox.backend.session.tempo_bpm == 90.0
     assert "Thinking" in msg1
+    assert 1 in sess.sandbox.step_replies and "Setting tempo." in sess.sandbox.step_replies[1]
+    assert "Set tempo to 90 BPM" in sess.sandbox.views()[0]
 
     ok2, _ = await step_sandbox_with_model(sess, "", cfg, [], caller=fake_caller)
     assert ok2 and sess.sandbox.turn_done is True

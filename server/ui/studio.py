@@ -147,6 +147,7 @@ class SandboxSession:
         self.turns: list[dict[str, Any]] = []
         self.step_log: list[dict[str, Any]] = []
         self.snapshots: list[dict[str, Any]] = [self.initial.snapshot()]
+        self.step_replies: dict[int, str] = {}
         self.view_step: int | None = None
         self.turn_done: bool = False
 
@@ -156,6 +157,7 @@ class SandboxSession:
         self.turns.clear()
         self.step_log.clear()
         self.snapshots = [self.initial.snapshot()]
+        self.step_replies.clear()
         self.view_step = None
         self.turn_done = False
 
@@ -222,7 +224,7 @@ class SandboxSession:
             '<span class="ds-mut">Custom prompt · listen to evaluate.</span></div>'
         )
         return (
-            "",
+            render.custom_prompt_html(self.turns),
             render.arrangement_html(cur, self.initial, prev),
             reward_html,
             "",
@@ -242,6 +244,7 @@ class Session:
         self.env = env
         self.oracle_i = 0
         self.snapshots: list[dict[str, Any]] = []  # [0] = initial, [k] = after step k
+        self.step_replies: dict[int, str] = {}  # step index (1-based) -> formatted reply markdown
         self.view_step: int | None = None
         self.mode: Literal["benchmark", "custom"] = "benchmark"
         self.sandbox = SandboxSession()
@@ -349,7 +352,9 @@ async def step_with_model(
     if failure is not None or reply.tool is None:
         return False, failure or "Model returned no tool call."
     await _call(sess, reply.tool, reply.args)
-    return True, static_bridge.format_model_reply(reply, ep.step_log[-1])
+    formatted = static_bridge.format_model_reply(reply, ep.step_log[-1])
+    sess.step_replies[len(ep.step_log)] = formatted
+    return True, formatted
 
 
 async def step_sandbox_with_model(
@@ -378,7 +383,9 @@ async def step_sandbox_with_model(
     if failure is not None or reply.tool is None:
         return False, failure or "Model returned no tool call."
     entry = sb.execute_tool(reply.tool, reply.args)
-    return True, static_bridge.format_model_reply(reply, entry)
+    formatted = static_bridge.format_model_reply(reply, entry)
+    sb.step_replies[len(sb.step_log)] = formatted
+    return True, formatted
 
 
 def _library_catalog_rows(role_filter: str = "all", query: str = "") -> list[tuple[str, str]]:
@@ -446,7 +453,7 @@ def build_daw_studio(
     descriptions = {t.name: (t.description or "") for t in tools}
     oa_tools = agent.openai_tools(tools)
     probe.close()
-    fams = ["(any)", CUSTOM_FAMILY, *families()]
+    fams = ["(any)", *families()]
     on_space = agent.is_space()
     defaults = agent.default_config()
     default_backend = "Local HF Model" if local_model.is_zerogpu() else "OpenAI Endpoint"
@@ -526,11 +533,28 @@ def build_daw_studio(
 
     def _mode_updates(is_custom: bool):
         return (
-            gr.update(visible=not is_custom),  # bench_group
-            gr.update(visible=is_custom),  # custom_group
             gr.update(visible=not is_custom),  # step_oracle_btn
             gr.update(visible=not is_custom),  # checks_acc
         )
+
+    def _step_detail(sess: Session, step_i: int) -> str:
+        if step_i <= 0:
+            return ""
+        replies = sess.sandbox.step_replies if sess.mode == "custom" else sess.step_replies
+        if step_i in replies:
+            return replies[step_i]
+        log_entries = (
+            sess.sandbox.step_log
+            if sess.mode == "custom"
+            else (sess.env.episode.step_log if sess.env.episode else [])
+        )
+        if 1 <= step_i <= len(log_entries):
+            e = log_entries[step_i - 1]
+            return (
+                f"`{e['tool']}`\n```json\n{json.dumps(e['arguments'], indent=2)}\n```\n\n"
+                f"```json\n{json.dumps(e['result'], indent=1)[:4000]}\n```"
+            )
+        return ""
 
     def init(sess):
         sess = need(sess)
@@ -539,35 +563,27 @@ def build_daw_studio(
 
     def reset(sess, split, family, number, starter, randomize=False):
         sess = need(sess)
-        if family == CUSTOM_FAMILY:
-            sess.mode = "custom"
-            sess.sandbox.reset(starter or STARTER_TEMPLATES[0])
-            t_upd, audio = _audio_and_tracks(sess)
-            return (sess, *_views(sess), "", "", number, t_upd, audio, *_mode_updates(True))
         sess.mode = "benchmark"
         kw = reset_kwargs(split, family, number, randomize)
         sess.env.reset(**kw)
         sess.oracle_i = 0
         sess.snapshots, sess.view_step = [], None
+        sess.step_replies.clear()
         t_upd, audio = _audio_and_tracks(sess)
-        return (sess, *_views(sess), "", "", kw["seed"], t_upd, audio, *_mode_updates(False))
+        return (sess, *_views(sess), "", "", kw["seed"], "", t_upd, audio, *_mode_updates(False))
 
     def random_task(sess, split, family, number, starter):
-        fam = "(any)" if family == CUSTOM_FAMILY else family
-        return reset(sess, split, fam, number, starter, True)
+        return reset(sess, split, family, number, starter, True)
 
     def on_family_change(sess, split, family, number, starter):
-        if family == CUSTOM_FAMILY:
-            return reset(sess, split, family, number, starter, False)
         return reset(sess, split, family, number, starter, True)
 
     def on_starter_change(sess, starter):
         sess = need(sess)
-        if sess.mode != "custom":
-            sess.mode = "custom"
+        sess.mode = "custom"
         sess.sandbox.reset(starter or STARTER_TEMPLATES[0])
         t_upd, audio = _audio_and_tracks(sess)
-        return (sess, *_views(sess), "", "", t_upd, audio)
+        return (sess, *_views(sess), "", "", t_upd, audio, *_mode_updates(True))
 
     async def manual(sess, tool, raw, track_choice):
         sess = need(sess)
@@ -605,14 +621,16 @@ def build_daw_studio(
     def select_step(sess, track_choice, evt: gr.EventData):
         sess = need(sess)
         data = getattr(evt, "_data", None) or {}
+        detail = gr.update()
         if isinstance(data, dict) and str(data.get("step", "")).isdigit():
             step_i = int(data["step"])
             if sess.mode == "custom":
                 sess.sandbox.view_step = step_i
             else:
                 sess.view_step = step_i
+            detail = _step_detail(sess, step_i)
         t_upd, audio = _audio_and_tracks(sess, track_choice)
-        return (sess, *_views(sess), t_upd, audio)
+        return (sess, *_views(sess), detail, t_upd, audio)
 
     def select_track_audio(sess, track_choice):
         sess = need(sess)
@@ -631,9 +649,19 @@ def build_daw_studio(
         t_upd, audio = _audio_and_tracks(sess, track_choice)
         return (sess, *_views(sess), f"oracle: `{st.tool}`", t_upd, audio)
 
+    def _maybe_enter_custom_mode(sess: Session, custom_prompt: str | None, starter: str | None) -> str:
+        prompt_text = (custom_prompt or "").strip()
+        if prompt_text:
+            if sess.mode != "custom":
+                sess.mode = "custom"
+                sess.sandbox.reset(starter or STARTER_TEMPLATES[0])
+            sess.sandbox.ensure_turn(prompt_text)
+        return prompt_text
+
     async def model_step(
         sess,
         custom_prompt,
+        starter,
         backend,
         url,
         model,
@@ -651,17 +679,26 @@ def build_daw_studio(
             backend, url, model, key, local_id, adapter, thinking, temperature, max_tokens, oauth_token
         )
         if err is not None or cfg is None:
-            return (sess, *_views(sess), err or "Missing model configuration.", gr.update(), gr.update())
+            return (
+                sess,
+                *_views(sess),
+                err or "Missing model configuration.",
+                gr.update(),
+                gr.update(),
+                *_mode_updates(sess.mode == "custom"),
+            )
+        prompt_text = _maybe_enter_custom_mode(sess, custom_prompt, starter)
         if sess.mode == "custom":
-            _, msg = await step_sandbox_with_model(sess, custom_prompt or "", cfg, oa_tools)
+            _, msg = await step_sandbox_with_model(sess, prompt_text, cfg, oa_tools)
         else:
             _, msg = await step_with_model(sess, cfg, oa_tools)
         t_upd, audio = _audio_and_tracks(sess, track_choice)
-        return (sess, *_views(sess), msg, t_upd, audio)
+        return (sess, *_views(sess), msg, t_upd, audio, *_mode_updates(sess.mode == "custom"))
 
     async def model_run(
         sess,
         custom_prompt,
+        starter,
         backend,
         url,
         model,
@@ -679,36 +716,67 @@ def build_daw_studio(
             backend, url, model, key, local_id, adapter, thinking, temperature, max_tokens, oauth_token
         )
         if err is not None or cfg is None:
-            yield (sess, *_views(sess), err or "Missing model configuration.", gr.update(), gr.update())
+            yield (
+                sess,
+                *_views(sess),
+                err or "Missing model configuration.",
+                gr.update(),
+                gr.update(),
+                *_mode_updates(sess.mode == "custom"),
+            )
             return
 
+        prompt_text = _maybe_enter_custom_mode(sess, custom_prompt, starter)
         if sess.mode == "custom":
-            prompt_text = (custom_prompt or "").strip()
             if not prompt_text and not sess.sandbox.turns:
-                yield (sess, *_views(sess), "Enter a prompt first.", gr.update(), gr.update())
+                yield (
+                    sess,
+                    *_views(sess),
+                    "Enter a prompt first.",
+                    gr.update(),
+                    gr.update(),
+                    *_mode_updates(True),
+                )
                 return
-            if prompt_text:
-                sess.sandbox.ensure_turn(prompt_text)
             last_msg = ""
-            for _ in range(SANDBOX_MAX_STEPS_PER_TURN):
+            for step_idx in range(1, SANDBOX_MAX_STEPS_PER_TURN + 1):
                 if sess.sandbox.turn_done:
                     break
                 ok, msg = await step_sandbox_with_model(sess, "", cfg, oa_tools)
                 last_msg = msg
                 t_upd, _ = _audio_and_tracks(sess, track_choice)
-                yield (sess, *_views(sess), msg, t_upd, gr.update())
+                status = (
+                    msg
+                    if (not ok or sess.sandbox.turn_done)
+                    else f"*Running step {step_idx}/{SANDBOX_MAX_STEPS_PER_TURN}...*\n\n{msg}"
+                )
+                yield (sess, *_views(sess), status, t_upd, gr.update(), *_mode_updates(True))
                 if not ok or sess.sandbox.turn_done:
                     break
             t_upd, audio = _audio_and_tracks(sess, track_choice)
-            yield (sess, *_views(sess), last_msg, t_upd, audio)
+            yield (sess, *_views(sess), last_msg, t_upd, audio, *_mode_updates(True))
             return
 
         ep = sess.env.episode
         if ep is None:
-            yield (sess, *_views(sess), "Reset first.", gr.update(), gr.update())
+            yield (
+                sess,
+                *_views(sess),
+                "Reset first (or type a custom prompt above).",
+                gr.update(),
+                gr.update(),
+                *_mode_updates(False),
+            )
             return
         if ep.done:
-            yield (sess, *_views(sess), "The episode is over; reset.", gr.update(), gr.update())
+            yield (
+                sess,
+                *_views(sess),
+                "The episode is over; reset.",
+                gr.update(),
+                gr.update(),
+                *_mode_updates(False),
+            )
             return
         last_msg = ""
         for _ in range(ep.max_steps):
@@ -718,11 +786,16 @@ def build_daw_studio(
             ok, msg = await step_with_model(sess, cfg, oa_tools)
             last_msg = msg
             t_upd, _ = _audio_and_tracks(sess, track_choice)
-            yield (sess, *_views(sess), msg, t_upd, gr.update())
+            status = (
+                msg
+                if (not ok or ep.done)
+                else f"*Running step {ep.step_count}/{ep.max_steps}...*\n\n{msg}"
+            )
+            yield (sess, *_views(sess), status, t_upd, gr.update(), *_mode_updates(False))
             if not ok:
                 break
         t_upd, audio = _audio_and_tracks(sess, track_choice)
-        yield (sess, *_views(sess), last_msg, t_upd, audio)
+        yield (sess, *_views(sess), last_msg, t_upd, audio, *_mode_updates(False))
 
     def filter_library(role_filter, query):
         rows = _library_catalog_rows(role_filter, query)
@@ -767,35 +840,33 @@ def build_daw_studio(
                     with gr.Row(elem_classes="oe-row", equal_height=True):
                         gr.HTML(
                             '<div class="oe-step"><h2>1. Start an episode</h2>'
-                            "<p><code>reset()</code> returns a task, or choose <code>(custom prompt)</code>.</p></div>"
+                            "<p>Type any prompt below and press <code>Enter</code>, or reset a benchmark task.</p></div>"
                         )
                         reset_btn = gr.Button("Reset", scale=0, min_width=100)
                         random_btn = gr.Button("Random task", scale=0, min_width=130)
-                    family = gr.Dropdown(fams, value="(any)", label="Task family")
-                    with gr.Group(visible=True) as bench_group:
-                        task_card = gr.HTML()
-                        with gr.Accordion("Choose a task", open=False, elem_classes="oe-raw"):
-                            with gr.Row():
-                                split = gr.Radio(
-                                    ["train", "heldout"], value="train", label="Split"
-                                )
-                                number = gr.Number(
-                                    0,
-                                    precision=0,
-                                    minimum=0,
-                                    label="Seed",
-                                    info="heldout: wraps within the family's tasks",
-                                )
-                    with gr.Group(visible=False) as custom_group:
-                        custom_prompt = gr.Textbox(
-                            label="Custom prompt",
-                            placeholder="e.g. Make a 90 BPM lo-fi beat with kit_lofi drums and mellow_keys chords in C minor",
-                            lines=2,
-                        )
+                    custom_prompt = gr.Textbox(
+                        label="Ask anything (custom prompt)",
+                        placeholder="e.g. Make a 92 BPM lo-fi beat with kit_lofi drums and mellow_keys in C minor — press Enter to run",
+                        lines=1,
+                    )
+                    task_card = gr.HTML()
+                    with gr.Accordion("Choose a task or starter", open=False, elem_classes="oe-raw"):
+                        family = gr.Dropdown(fams, value="(any)", label="Task family")
+                        with gr.Row():
+                            split = gr.Radio(
+                                ["train", "heldout"], value="train", label="Split"
+                            )
+                            number = gr.Number(
+                                0,
+                                precision=0,
+                                minimum=0,
+                                label="Seed",
+                                info="heldout: wraps within the family's tasks",
+                            )
                         starter_template = gr.Dropdown(
                             list(STARTER_TEMPLATES),
                             value=STARTER_TEMPLATES[0],
-                            label="Starter project",
+                            label="Starter project (for custom prompts)",
                         )
 
                 # 2. Project & Listen
@@ -878,6 +949,7 @@ def build_daw_studio(
                     with gr.Row():
                         model_step_btn = gr.Button("Step model", variant="primary")
                         model_run_btn = gr.Button("Run to end")
+                        model_stop_btn = gr.Button("Stop", variant="stop", scale=0, min_width=90)
                         step_oracle_btn = gr.Button("Step oracle")
                     with gr.Accordion("Model settings", open=False, elem_classes="oe-raw"):
                         model_backend = gr.Radio(
@@ -945,13 +1017,24 @@ def build_daw_studio(
 
         # --- Event wiring -------------------------------------------------------------------
         views = [task_card, arrangement, reward, checks, log]
-        mode_outs = [bench_group, custom_group, step_oracle_btn, checks_acc]
+        mode_outs = [step_oracle_btn, checks_acc]
         reset_inputs = [state, split, family, number, starter_template]
-        reset_outs = [state, *views, result, model_out, number, track_sel, audio_out, *mode_outs]
+        reset_outs = [
+            state,
+            *views,
+            result,
+            model_out,
+            number,
+            custom_prompt,
+            track_sel,
+            audio_out,
+            *mode_outs,
+        ]
         action_outs = [state, *views, result, track_sel, audio_out]
         model_inputs = [
             state,
             custom_prompt,
+            starter_template,
             model_backend,
             model_url,
             model_name,
@@ -963,7 +1046,7 @@ def build_daw_studio(
             model_max_tokens,
             track_sel,
         ]
-        model_outs = [state, *views, model_out, track_sel, audio_out]
+        model_outs = [state, *views, model_out, track_sel, audio_out, *mode_outs]
         free: dict[str, Any] = {"concurrency_limit": None}
 
         demo.load(init, state, [state, *views, track_sel, audio_out], **free)
@@ -973,15 +1056,22 @@ def build_daw_studio(
         starter_template.change(
             on_starter_change,
             [state, starter_template],
-            [state, *views, result, model_out, track_sel, audio_out],
+            [state, *views, result, model_out, track_sel, audio_out, *mode_outs],
             **free,
         )
         tool.change(pick_tool, tool, [args, tool_doc], **free)
         run_btn.click(manual, [state, tool, args, track_sel], action_outs, **free)
         step_oracle_btn.click(oracle_step, [state, track_sel], action_outs, **free)
         model_step_btn.click(model_step, model_inputs, model_outs, **free)
-        model_run_btn.click(model_run, model_inputs, model_outs, **free)
-        log.click(select_step, [state, track_sel], [state, *views, track_sel, audio_out], **free)
+        run_evt = model_run_btn.click(model_run, model_inputs, model_outs, **free)
+        prompt_submit_evt = custom_prompt.submit(model_run, model_inputs, model_outs, **free)
+        model_stop_btn.click(None, None, None, cancels=[run_evt, prompt_submit_evt], **free)
+        log.click(
+            select_step,
+            [state, track_sel],
+            [state, *views, model_out, track_sel, audio_out],
+            **free,
+        )
         track_sel.change(select_track_audio, [state, track_sel], audio_out, **free)
         model_backend.change(toggle_backend, model_backend, [endpoint_group, local_group], **free)
         lib_role.change(filter_library, [lib_role, lib_search], [lib_picker, lib_info], **free)

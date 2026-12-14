@@ -260,11 +260,14 @@ def audition_item(item_id: str, *, sample_rate: int = DEFAULT_SAMPLE_RATE) -> tu
                 from openenv_daw.server.sim.session import ForeignDevice
 
                 fd = ForeignDevice(id="dev_1", name=item.name, item=item.id, role="instrument")
-                notes = (
-                    _audition_notes_for_drums()
-                    if item.id == "drum_rack_empty"
-                    else _audition_notes_for_synth(item.id, item.tags)
-                )
+                if item.id == "drum_rack_empty":
+                    # Minimal 2-hit test pulse so an empty drum rack is distinguishable from full kits
+                    notes = [
+                        Note(pitch=36, start_beat=0.0, duration_beats=0.25, velocity=110),
+                        Note(pitch=42, start_beat=1.0, duration_beats=0.25, velocity=96),
+                    ]
+                else:
+                    notes = _audition_notes_for_synth(item.id, item.tags)
                 s.tracks.append(
                     Track(
                         id="trk_1",
@@ -276,12 +279,24 @@ def audition_item(item_id: str, *, sample_rate: int = DEFAULT_SAMPLE_RATE) -> tu
                 )
             return render_session(s, sample_rate=sample_rate, max_seconds=6.0)
 
-        # Audio FX preset, rack, or plugin: audition on a clean synth/drum source
+        # Audio FX preset, rack, or plugin: render a short dry -> wet A/B phrase so the FX is clear
         use_drums = any(t in item.tags for t in ("drums", "glue", "punch", "master"))
         src_dev_id = "drum_kit" if use_drums else "simple_synth"
         src_defaults = {k: p.default for k, p in cat[src_dev_id].params.items()}
         src_dev = Device(id="dev_1", device=src_dev_id, name=src_dev_id, role="instrument", params=src_defaults)
         notes = _audition_notes_for_drums() if use_drums else _audition_notes_for_synth("electric_keys", ("keys",))
+
+        dry_session = Session(tempo_bpm=116.0, time_signature=(4, 4))
+        dry_session.tracks.append(
+            Track(
+                id="trk_dry",
+                name="Dry",
+                kind="midi",
+                devices=[src_dev],
+                clips=[Clip(id="clp_dry", name="Dry", start_beat=0.0, length_beats=2.0, notes=[n for n in notes if n.start_beat < 2.0])],
+            )
+        )
+        _, dry_pcm = render_session(dry_session, sample_rate=sample_rate, max_seconds=2.0)
 
         devices: list[Device] = [src_dev]
         foreign_devices = []
@@ -315,7 +330,9 @@ def audition_item(item_id: str, *, sample_rate: int = DEFAULT_SAMPLE_RATE) -> tu
                 clips=[Clip(id="clp_1", name="Demo", start_beat=0.0, length_beats=4.0, notes=notes)],
             )
         )
-        return render_session(s, sample_rate=sample_rate, max_seconds=6.0)
+        _, wet_pcm = render_session(s, sample_rate=sample_rate, max_seconds=4.5)
+        gap = np.zeros((int(0.15 * sample_rate), 2), dtype=np.int16)
+        return sample_rate, np.concatenate([dry_pcm, gap, wet_pcm], axis=0)
 
     if item_id in cat:
         spec = cat[item_id]

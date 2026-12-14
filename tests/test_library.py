@@ -19,6 +19,9 @@ def test_library_is_consistent():
     assert 30 <= len(lib) <= 60
     assert not set(lib) & set(load_catalog())
     assert {i.kind for i in lib.values()} == {"preset", "rack", "plugin"}
+    # No duplicate tags inside any library item
+    for iid, item in lib.items():
+        assert len(item.tags) == len(set(item.tags)), f"{iid} has duplicate tags: {item.tags}"
 
 
 @pytest.mark.parametrize(
@@ -29,10 +32,32 @@ def test_library_is_consistent():
         ("robot lead", "robot_lead"),
         ("large hall reverb", "reverb_hall"),
         ("serum", "serum"),
+        ("lo-fi drums", "kit_lofi"),
+        ("motown bass", "funk_bass"),
+        ("bossa drums", "kit_jazz"),
     ],
 )
 def test_search_ranks_the_obvious_hit_first(query, expected):
     assert search_devices(query)[0]["device"] == expected
+
+
+@pytest.mark.parametrize(
+    "query,expected_role,forbidden_top",
+    [
+        ("boom bap drums", "instrument", "comp_drum_glue"),
+        ("acoustic piano", "instrument", "kit_acoustic"),
+        ("acoustic guitar", "instrument", "kit_acoustic"),
+        ("organ", "instrument", None),
+    ],
+)
+def test_search_natural_instrument_queries_do_not_rank_fx_or_wrong_role_first(
+    query, expected_role, forbidden_top
+):
+    hits = search_devices(query)
+    assert hits, f"expected hits for {query!r}"
+    assert hits[0]["role"] == expected_role
+    if forbidden_top:
+        assert hits[0]["device"] != forbidden_top
 
 
 def test_search_filters_role_and_plugins():
@@ -182,3 +207,58 @@ def test_device_map_merge():
     a = DeviceMap.from_dict({"devices": {"reverb": {"native": "Reverb"}}, "library": {}})
     b = a.merge({"library": {"reverb_hall": {"native": "Large Hall"}}})
     assert "reverb_hall" in b.library and not a.library
+
+
+def test_device_map_hybrid_browser_search_and_mirror_insert():
+    from openenv_daw.adapters import DeviceMap
+
+    dm = DeviceMap.from_dict(
+        {
+            "devices": {
+                "simple_synth": {"native": "Drift", "locator": "instruments/Drift"},
+                "reverb": {"native": "Reverb", "locator": "audio_effects/Reverb"},
+            },
+            "library": {
+                "reverb_hall": {"native": "Large Hall", "locator": "audio_effects/Reverb/Large Hall"}
+            },
+            "browser": {
+                "live_grand_piano": {
+                    "name": "Grand Piano",
+                    "native": "Grand Piano.adg",
+                    "role": "instrument",
+                    "kind": "preset",
+                    "locator": "sounds/Piano & Keys/Grand Piano.adg",
+                    "tags": ["piano", "keys", "grand", "acoustic"],
+                },
+                "plugin_diva": {
+                    "name": "Diva",
+                    "native": "Diva",
+                    "role": "instrument",
+                    "kind": "plugin",
+                    "locator": "plugins/VST3/Diva",
+                    "tags": ["plugin", "synth", "analog", "diva"],
+                },
+            },
+        }
+    )
+
+    m = MirrorBackend(FakeDriver(), device_map=dm)
+    # 1. list_devices only advertises mapped devices/library + dynamic browser items (not unmapped sim presets!)
+    r_sub = m.call("list_devices", {"query": "sub bass"})
+    assert r_sub["ok"] and all(d["device"] != "sub_bass" for d in r_sub["devices"])
+
+    r_piano = m.call("list_devices", {"query": "grand piano"})
+    assert r_piano["ok"] and r_piano["devices"][0]["device"] == "live_grand_piano"
+
+    r_diva = m.call("list_devices", {"query": "diva"})
+    assert r_diva["ok"] and r_diva["devices"][0]["device"] == "plugin_diva"
+
+    # 2. insert_device loads dynamic browser item as a foreign device and respects instrument conflict rules
+    assert m.call("create_track", {"name": "Keys", "kind": "midi"})["ok"]
+    ins = m.call("insert_device", {"track": "Keys", "device": "live_grand_piano"})
+    assert ins["ok"] and ins["device"]["foreign"] and ins["device"]["device"] == "live_grand_piano"
+    assert [fd.item for fd in m.session.tracks[0].foreign_devices] == ["live_grand_piano"]
+
+    # Second instrument conflicts
+    conflict = m.call("insert_device", {"track": "Keys", "device": "plugin_diva"})
+    assert not conflict["ok"] and conflict["error"]["code"] == "conflict"

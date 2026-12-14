@@ -137,8 +137,69 @@ def load_library() -> dict[str, LibraryItem]:
     return out
 
 
+_HYPHEN_COLLAPSE = (
+    ("lo-fi", "lofi"),
+    ("boom-bap", "boombap"),
+    ("hip-hop", "hip hop"),
+    ("8-bit", "8bit"),
+)
+
+_INSTRUMENT_TOKENS = frozenset(
+    {
+        "piano",
+        "guitar",
+        "bass",
+        "drum",
+        "drums",
+        "kit",
+        "pad",
+        "lead",
+        "keys",
+        "organ",
+        "strings",
+        "brass",
+        "horn",
+        "pluck",
+        "harp",
+        "synth",
+        "bell",
+        "rhodes",
+    }
+)
+
+_FX_TOKENS = frozenset(
+    {
+        "reverb",
+        "delay",
+        "echo",
+        "eq",
+        "equalizer",
+        "comp",
+        "compressor",
+        "limiter",
+        "fx",
+        "effect",
+        "chain",
+        "glue",
+        "boost",
+        "master",
+        "mastering",
+        "hall",
+        "plate",
+        "room",
+        "slapback",
+        "dub",
+        "valhalla",
+        "fabfilter",
+    }
+)
+
+
 def _tokens(text: str) -> list[str]:
-    return [t for t in re.split(r"[^a-z0-9]+", text.lower()) if t]
+    low = text.lower()
+    for src, dst in _HYPHEN_COLLAPSE:
+        low = low.replace(src, dst)
+    return [t for t in re.split(r"[^a-z0-9]+", low) if t]
 
 
 def find_item(ref: str) -> LibraryItem | None:
@@ -150,11 +211,47 @@ def find_item(ref: str) -> LibraryItem | None:
     return next((i for i in lib.values() if i.name.lower() == low), None)
 
 
+def rank_device_entries(
+    entries: list[tuple[dict[str, Any], list[str], list[str]]],
+    query: str,
+    role: str | None = None,
+    limit: int = 8,
+) -> list[dict[str, Any]]:
+    """Rank ``(row, name_toks, tag_toks)`` entries by how well ``query`` matches id, name and tags."""
+    q = _tokens(query)
+    if not q:
+        return []
+    prefer_instrument = role is None and not (set(q) & _FX_TOKENS)
+    rows: list[tuple[int, int, str, dict[str, Any]]] = []
+    for row, name_toks, tag_toks in entries:
+        if role and row["role"] != role:
+            continue
+        score = 0
+        for t in q:
+            is_inst_tok = t in _INSTRUMENT_TOKENS
+            if t in name_toks:
+                score += 4 if is_inst_tok else 3
+            elif t in tag_toks:
+                score += 4 if is_inst_tok else 2
+            elif len(t) >= 3 and any(t in x for x in name_toks + tag_toks):
+                score += 1
+        if score:
+            if " ".join(q) == " ".join(_tokens(row["name"])):
+                score += 5
+            role_bias = 0
+            if prefer_instrument:
+                if row["role"] == "instrument":
+                    score += 1
+                else:
+                    role_bias = 1
+            rows.append((score, role_bias, row["device"], row))
+    rows.sort(key=lambda r: (-r[0], r[1], r[2]))
+    return [r[3] for r in rows[:limit]]
+
+
 def search_devices(query: str, role: str | None = None, limit: int = 8) -> list[dict[str, Any]]:
     """Catalog devices and library items ranked by how well ``query`` matches their id, name and
     tags. Hits are ``{device, name, role, kind, base?}``; ``device`` is what insert_device takes."""
-    q = _tokens(query)
-    rows: list[tuple[int, str, dict[str, Any]]] = []
     entries: list[tuple[dict[str, Any], list[str], list[str]]] = []
     for d in load_catalog().values():
         entries.append(
@@ -168,21 +265,6 @@ def search_devices(query: str, role: str | None = None, limit: int = 8) -> list[
         row = {"device": i.id, "name": i.name, "role": i.role, "kind": i.kind}
         if i.base:
             row["base"] = i.base
-        entries.append((row, _tokens(i.id) + _tokens(i.name), list(i.tags) + _tokens(i.base or "")))
-    for row, name_toks, tag_toks in entries:
-        if role and row["role"] != role:
-            continue
-        score = 0
-        for t in q:
-            if t in name_toks:
-                score += 3
-            elif t in tag_toks:
-                score += 2
-            elif any(t in x for x in name_toks + tag_toks if len(t) >= 3):
-                score += 1
-        if q and score:
-            if " ".join(q) == " ".join(_tokens(row["name"])):
-                score += 5
-            rows.append((score, row["device"], row))
-    rows.sort(key=lambda r: (-r[0], r[1]))
-    return [r[2] for r in rows[:limit]]
+        tag_toks = [tok for tag in i.tags for tok in _tokens(tag)] + _tokens(i.base or "")
+        entries.append((row, _tokens(i.id) + _tokens(i.name), tag_toks))
+    return rank_device_entries(entries, query, role=role, limit=limit)

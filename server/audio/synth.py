@@ -7,6 +7,7 @@ lightweight, deterministic DSP recipe so nothing in the library is silent.
 from __future__ import annotations
 
 import math
+import zlib
 from dataclasses import dataclass
 
 import numpy as np
@@ -276,6 +277,16 @@ DRUM_FLAVORS: dict[str, DrumFlavor] = {
 }
 
 
+def _drum_level_gain(norm: float) -> float:
+    """Perceptual drum-pad gain from normalized 0..1 level so soft kits (e.g. kit_jazz at 0.45)
+    stay clearly audible against synths while 0.0 still mutes cleanly."""
+    n = float(np.clip(norm, 0.0, 1.0))
+    if n <= 1e-4:
+        return 0.0
+    # Smooth power curve: 1.0 -> 1.0, 0.8 -> 0.72, 0.5 -> 0.35, 0.45 -> 0.30
+    return float(math.pow(n, 1.5))
+
+
 def drum_hit(
     pitch: int,
     velocity: int,
@@ -284,15 +295,16 @@ def drum_hit(
     preset: str | None = None,
 ) -> ArrayF:
     """Render one stereo drum hit ``(n_samples, 2)`` for GM drum pitches (36/38/39/42/46/...)."""
-    kick_db = _param_val("drum_kit", "kick_level", float(params.get("kick_level", 0.8)))
-    snare_db = _param_val("drum_kit", "snare_level", float(params.get("snare_level", 0.8)))
-    hat_db = _param_val("drum_kit", "hat_level", float(params.get("hat_level", 0.7)))
+    kick_gain = _drum_level_gain(float(params.get("kick_level", 0.8)))
+    snare_gain = _drum_level_gain(float(params.get("snare_level", 0.8)))
+    hat_gain = _drum_level_gain(float(params.get("hat_level", 0.7)))
     decay_s = _param_val("drum_kit", "decay", float(params.get("decay", 0.5))) / 1000.0
     decay_s = float(np.clip(decay_s, 0.06, 1.5))
 
     fl = DRUM_FLAVORS.get(preset or "", DrumFlavor())
-    rng = np.random.default_rng(seed=pitch * 997 + (hash(preset or "drum_kit") & 0xFFFF))
-    vel = (max(1, min(127, velocity)) / 127.0) * 0.55
+    preset_hash = zlib.crc32((preset or "drum_kit").encode("utf-8")) & 0xFFFF
+    rng = np.random.default_rng(seed=pitch * 997 + preset_hash)
+    vel = (max(1, min(127, velocity)) / 127.0) * 0.82
 
     if pitch in (35, 36):  # Kick
         dur = min(decay_s * fl.kick_decay_scale, 1.2)
@@ -302,7 +314,7 @@ def drum_hit(
         phase = 2.0 * math.pi * np.cumsum(freq) / sr
         body = np.sin(phase) * np.exp(-t / max(dur * 0.38, 0.04))
         click = np.sin(2.0 * math.pi * 1200.0 * t) * np.exp(-t / 0.004) * 0.25
-        mono = np.tanh((body + click) * 1.3) * db_to_gain(kick_db)
+        mono = np.tanh((body + click) * 1.3) * kick_gain
     elif pitch in (38, 40):  # Snare
         dur = min(decay_s * 0.7, 0.7)
         n = max(int(dur * sr), 64)
@@ -311,11 +323,12 @@ def drum_hit(
         snare_noise = _spectral_bandpass(noise, sr, fl.snare_noise_hz, q=0.9)
         if fl.soft_brush:
             env_n = (1.0 - np.exp(-t / 0.015)) * np.exp(-t / max(dur * 0.45, 0.05))
-            mono = snare_noise * env_n * 0.85
+            warm_body = np.sin(2.0 * math.pi * fl.snare_tone_hz * t) * np.exp(-t / 0.05) * 0.25
+            mono = warm_body + snare_noise * env_n * 1.25
         else:
             body = np.sin(2.0 * math.pi * fl.snare_tone_hz * t) * np.exp(-t / 0.06)
-            mono = (0.45 * body + 0.75 * snare_noise * np.exp(-t / max(dur * 0.28, 0.04)))
-        mono = mono * db_to_gain(snare_db)
+            mono = 0.45 * body + 0.75 * snare_noise * np.exp(-t / max(dur * 0.28, 0.04))
+        mono = mono * snare_gain
     elif pitch == 39:  # Clap
         dur = min(decay_s * 0.65, 0.6)
         n = max(int(dur * sr), 64)
@@ -327,19 +340,19 @@ def drum_hit(
             if s0 < n:
                 env[s0:] += np.exp(-(t[: n - s0]) / 0.012) * 0.5
         env += np.exp(-t / max(dur * 0.22, 0.04)) * 0.7
-        mono = noise * env * db_to_gain(snare_db)
+        mono = noise * env * snare_gain
     elif pitch in (42, 44):  # Closed hat
         dur = min(decay_s * 0.25, 0.18)
         n = max(int(dur * sr), 64)
         t = np.arange(n, dtype=np.float64) / sr
         noise = _spectral_highpass(rng.standard_normal(n), sr, fl.hat_hp_hz)
-        mono = noise * np.exp(-t / max(dur * 0.25, 0.018)) * 0.55 * db_to_gain(hat_db)
+        mono = noise * np.exp(-t / max(dur * 0.25, 0.018)) * 0.55 * hat_gain
     elif pitch in (46, 49, 51):  # Open hat / cymbal
         dur = min(decay_s * 0.9, 0.9)
         n = max(int(dur * sr), 64)
         t = np.arange(n, dtype=np.float64) / sr
         noise = _spectral_highpass(rng.standard_normal(n), sr, fl.hat_hp_hz * 0.85)
-        mono = noise * np.exp(-t / max(dur * 0.35, 0.06)) * 0.5 * db_to_gain(hat_db)
+        mono = noise * np.exp(-t / max(dur * 0.35, 0.06)) * 0.5 * hat_gain
     else:  # Toms / generic percussion fallback
         dur = min(decay_s * 0.6, 0.5)
         n = max(int(dur * sr), 64)

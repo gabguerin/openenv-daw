@@ -46,7 +46,8 @@ def piano_roll(clip: Clip) -> str:
         f'<rect x="{n.start_beat / clip.length_beats * 100:.3f}" '
         f'y="{(hi - n.pitch) / span * 100:.3f}" '
         f'width="{max(n.duration_beats / clip.length_beats * 100, 0.4):.3f}" '
-        f'height="{100 / span:.3f}" fill="#4f46e5"/>'
+        f'height="{100 / span:.3f}" fill="#4f46e5" '
+        f'fill-opacity="{0.35 + 0.65 * (max(1, min(127, n.velocity)) / 127.0):.2f}"/>'
         for n in clip.notes
     )
     return f'<svg viewBox="0 0 100 100" preserveAspectRatio="none" width="100%" height="100%">{rects}</svg>'
@@ -187,7 +188,8 @@ STUDIO_CSS = """
 .ds-arr{display:grid;grid-template-columns:minmax(110px,200px) 1fr;border:1px solid var(--border-color-primary);
  border-radius:10px;overflow:hidden;grid-auto-rows:min-content;font-size:13px}
 .ds-ruler{display:grid;grid-column:2;height:24px;border-bottom:1px solid var(--border-color-primary)}
-.ds-corner{height:24px;border-bottom:1px solid var(--border-color-primary);border-right:1px solid var(--border-color-primary)}
+.ds-corner{height:24px;border-bottom:1px solid var(--border-color-primary);border-right:1px solid var(--border-color-primary);
+ display:flex;align-items:center;padding:0 8px;font-family:var(--font-mono);font-size:.8em;color:var(--body-text-color-subdued);white-space:nowrap}
 .ds-ruler span{border-left:1px solid var(--border-color-primary);padding-left:4px;font-size:.8em;color:var(--body-text-color-subdued)}
 .ds-head{border-right:1px solid var(--border-color-primary);border-bottom:1px solid var(--border-color-primary);
  padding:8px 10px;border-left:4px solid var(--c);min-height:110px;display:flex;flex-direction:column;gap:4px}
@@ -282,8 +284,9 @@ def arrangement_html(
     diff = track_diff(initial, prev, s)
     names = {t.id: t.name for t in s.tracks}
     dmg = damage or []
+    transport = f"{s.tempo_bpm:g} BPM · {s.time_signature[0]}/{s.time_signature[1]}"
     ruler = (
-        f'<div class="ds-corner"></div><div class="ds-ruler" style="grid-template-columns:'
+        f'<div class="ds-corner">{_e(transport)}</div><div class="ds-ruler" style="grid-template-columns:'
         f'repeat({bars},1fr)">' + "".join(f"<span>{i + 1}</span>" for i in range(bars)) + "</div>"
     )
     rows = []
@@ -323,7 +326,8 @@ def arrangement_html(
         lane_cls = "ds-lane" + sel + (" ds-foreign" if foreign else "") + (" ds-dmg" if hit else "")
         clips = "".join(
             f'<div class="ds-clip" style="left:{c.start_beat / total * 100:.3f}%;'
-            f'width:{c.length_beats / total * 100:.3f}%" title="{_e(c.name)}">'
+            f'width:{c.length_beats / total * 100:.3f}%" '
+            f'title="{_e(c.name)} · {len(c.notes)} note(s) · bar {c.start_beat / per_bar + 1:g}–{(c.start_beat + c.length_beats) / per_bar + 1:g}">'
             f"<span>{_e(c.name)}</span>{piano_roll(c)}</div>"
             for c in t.clips
         ) + "".join(
@@ -351,8 +355,16 @@ def arrangement_html(
 
 def task_html(task: Task | None) -> str:
     if task is None:
-        return '<div class="ds-task"><span class="ds-mut">No task yet. Press Reset.</span></div>'
+        return '<div class="ds-task"><span class="ds-mut">No task yet. Press Reset or type a prompt above.</span></div>'
     return f'<div class="ds-task"><p>{_e(task.intent)}</p></div>'
+
+
+def custom_prompt_html(turns: list[dict[str, Any]]) -> str:
+    if not turns:
+        return '<div class="ds-task"><span class="ds-mut">Custom sandbox ready. Type a prompt above and press Enter.</span></div>'
+    latest = str(turns[-1].get("prompt", "")).strip()
+    meta = f"Custom prompt · turn {len(turns)}"
+    return f'<div class="ds-task"><p>{_e(latest)}</p><span class="ds-mut">{_e(meta)}</span></div>'
 
 
 def reward_compact_html(

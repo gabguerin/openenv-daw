@@ -12,10 +12,10 @@ from typing import Any
 from openenv_daw.server.backends import SimBackend
 from openenv_daw.server.sim import ops
 from openenv_daw.server.sim.errors import DawError
-from openenv_daw.server.sim.session import Session
+from openenv_daw.server.sim.session import ForeignDevice, Session
 
 from .changes import AddTrack, Change, RemoveTrack, diff
-from .devices import DeviceMap
+from .devices import BrowserItem, DeviceMap
 from .driver import SCRATCH_TRACK, Driver
 from .ids import IdMap
 
@@ -80,11 +80,74 @@ class MirrorBackend:
                 return frozenset()
         return frozenset()
 
+    def _insert_browser_item(
+        self, s: Session, track_ref: str, bi: BrowserItem, name: str | None = None
+    ) -> dict[str, Any]:
+        """Validate and stage a dynamically indexed DAW browser item on ``s`` as a read-only
+        foreign device so ``diff`` emits ``AddForeignDevice`` for the driver."""
+        t = ops.find_track(s, track_ref)
+        if t.kind == "group":
+            raise DawError("unsupported", f"cannot insert devices on group track {t.name!r}")
+        if bi.role == "instrument":
+            if t.kind != "midi":
+                raise DawError(
+                    "invalid_args",
+                    f"instrument {bi.id!r} can only be inserted on a midi track, not {t.kind!r}",
+                )
+            if any(d.role == "instrument" for d in t.devices) or any(
+                fd.role == "instrument" for fd in t.foreign_devices
+            ):
+                raise DawError("conflict", f"track {t.name!r} already has an instrument")
+        fd = ForeignDevice(
+            id=s.next_id("fdv"),
+            name=name or bi.name,
+            item=bi.id,
+            role=bi.role,
+        )
+        t.foreign_devices.append(fd)
+        return {
+            "ok": True,
+            "track": t.id,
+            "device": {
+                "id": fd.id,
+                "device": bi.id,
+                "name": fd.name,
+                "role": bi.role,
+                "kind": bi.kind,
+                "foreign": True,
+            },
+        }
+
     def _call(self, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        # Live-aware catalog discovery: only advertise devices, mapped library items, and
+        # dynamically indexed browser items that this DAW can actually load.
+        if tool == "list_devices" and self.device_map is not None:
+            role = args.get("role")
+            query = args.get("query")
+            if query:
+                return {"ok": True, "devices": self.device_map.search(str(query), role)}
+            return {
+                "ok": True,
+                "devices": self.device_map.list_catalog(role),
+                "hint": "Pass query=... to search installed presets, racks and plugins.",
+            }
+
         probe = self._read()
         before = self._read(self._touched_clips(tool, args, probe))
         sim = SimBackend(Session.restore(before.snapshot()))
-        result = sim.call(tool, args)
+
+        bi = (
+            self.device_map.find_browser_item(str(args.get("device", "")))
+            if tool == "insert_device" and self.device_map is not None
+            else None
+        )
+        if bi is not None:
+            result = self._insert_browser_item(
+                sim.session, str(args.get("track", "")), bi, args.get("name")
+            )
+        else:
+            result = sim.call(tool, args)
+
         if not result.get("ok") or tool in READ_ONLY:
             return result
         changes = [c for c in diff(before, sim.session) if not _foreign_only(c)]

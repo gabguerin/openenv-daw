@@ -21,7 +21,13 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from openenv_daw.server.sim.catalog import ParamSpec, load_catalog, load_library
+from openenv_daw.server.sim.catalog import (
+    ParamSpec,
+    _tokens,
+    load_catalog,
+    load_library,
+    rank_device_entries,
+)
 
 _SUFFIXES = (".adv", ".adg", ".adp", ".amxd", ".vstpreset", ".fxp")
 
@@ -46,12 +52,27 @@ class DeviceEntry:
     locator: str | None = None  # opaque hint for the driver to find the item without searching
 
 
+@dataclass(frozen=True)
+class BrowserItem:
+    """A dynamically indexed DAW browser item (installed preset, rack, or third-party plugin)."""
+
+    id: str
+    name: str
+    role: str  # "instrument" | "audio_fx"
+    kind: str = "preset"  # "preset" | "rack" | "plugin"
+    native: str = ""
+    locator: str | None = None
+    tags: tuple[str, ...] = ()
+
+
 @dataclass
 class DeviceMap:
     devices: dict[str, DeviceEntry]
     # library id -> how to load that preset, rack or plugin (``params`` is unused: a preset's
     # parameters are the base device's, a rack or plugin has none)
     library: dict[str, DeviceEntry] = field(default_factory=dict)
+    # dynamic local DAW browser items (populated by e.g. `sidekick bridge index`)
+    browser: dict[str, BrowserItem] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any], validate: bool = True) -> DeviceMap:
@@ -69,7 +90,20 @@ class DeviceMap:
             iid: DeviceEntry(d["native"], {}, d.get("locator"))
             for iid, d in (raw.get("library") or {}).items()
         }
-        dm = cls(out, lib)
+        browser: dict[str, BrowserItem] = {}
+        raw_browser = raw.get("browser") or {}
+        if isinstance(raw_browser, dict):
+            for bid, b in raw_browser.items():
+                browser[bid] = BrowserItem(
+                    id=bid,
+                    name=str(b.get("name") or b.get("native") or bid),
+                    role=str(b["role"]),
+                    kind=str(b.get("kind") or "preset"),
+                    native=str(b.get("native") or b.get("name") or bid),
+                    locator=b.get("locator"),
+                    tags=tuple(str(t).lower() for t in (b.get("tags") or ())),
+                )
+        dm = cls(out, lib, browser)
         if (
             validate
         ):  # an override is validated once merged (a preset's base may be in the base map)
@@ -81,11 +115,15 @@ class DeviceMap:
         return cls.from_dict(yaml.safe_load(Path(path).read_text()))
 
     def merge(self, override: DeviceMap | dict[str, Any]) -> DeviceMap:
-        """A new map where ``override``'s devices and library items replace this map's."""
+        """A new map where ``override``'s devices, library and browser items replace this map's."""
         other = (
             override if isinstance(override, DeviceMap) else DeviceMap.from_dict(override, False)
         )
-        out = DeviceMap({**self.devices, **other.devices}, {**self.library, **other.library})
+        out = DeviceMap(
+            {**self.devices, **other.devices},
+            {**self.library, **other.library},
+            {**self.browser, **other.browser},
+        )
         out.validate()
         return out
 
@@ -104,6 +142,11 @@ class DeviceMap:
             base = items[iid].base
             if base is not None and base not in self.devices:
                 raise ValueError(f"device map: {iid!r} is a preset of unmapped device {base!r}")
+        for bid, bi in self.browser.items():
+            if bi.role not in ("instrument", "audio_fx"):
+                raise ValueError(f"device map: browser item {bid!r} has invalid role {bi.role!r}")
+            if bid in cat or bid in items:
+                raise ValueError(f"device map: browser item {bid!r} clashes with catalog/library")
 
     def native_device(self, catalog_id: str) -> str | None:
         e = self.devices.get(catalog_id)
@@ -115,17 +158,37 @@ class DeviceMap:
 
     def locator(self, catalog_id: str) -> str | None:
         e = self.devices.get(catalog_id) or self.library.get(catalog_id)
-        return e.locator if e else None
+        if e is not None:
+            return e.locator
+        bi = self.browser.get(catalog_id)
+        return bi.locator if bi else None
 
     def native_item(self, library_id: str) -> str | None:
         e = self.library.get(library_id)
-        return e.native if e else None
+        if e is not None:
+            return e.native
+        bi = self.browser.get(library_id)
+        return bi.native if bi else None
+
+    def find_browser_item(self, ref: str) -> BrowserItem | None:
+        """Resolve a dynamic browser item by id or exact (case-insensitive) name."""
+        if ref in self.browser:
+            return self.browser[ref]
+        low = ref.strip().lower()
+        return next((b for b in self.browser.values() if b.name.lower() == low), None)
+
+    def item_role(self, item_id: str) -> str | None:
+        lib = load_library()
+        if item_id in lib:
+            return lib[item_id].role
+        bi = self.browser.get(item_id)
+        return bi.role if bi else None
 
     def library_item(
         self, native_name: str, base: str | None = None, foreign: bool = False
     ) -> str | None:
-        """The library id a native device name stands for: a preset of catalog device ``base``,
-        or (``foreign``) a rack or plugin."""
+        """The library or browser id a native device name stands for: a preset of catalog device
+        ``base``, or (``foreign``) a rack, plugin, or dynamic browser item."""
         low = _bare(native_name)
         items = load_library()
         for iid, e in self.library.items():
@@ -134,7 +197,57 @@ class DeviceMap:
             wanted_base = None if foreign else base
             if (foreign or base is not None) and items[iid].base == wanted_base:
                 return iid
+        if foreign:
+            for bid, bi in self.browser.items():
+                if _bare(bi.native) == low or _bare(bi.name) == low:
+                    return bid
         return None
+
+    def list_catalog(self, role: str | None = None) -> list[dict[str, Any]]:
+        """Mapped catalog devices (used by ``list_devices`` with no query on real harnesses)."""
+        cat = load_catalog()
+        out: list[dict[str, Any]] = []
+        for did in self.devices:
+            d = cat[did]
+            if role and d.role != role:
+                continue
+            out.append(
+                {
+                    "device": d.id,
+                    "role": d.role,
+                    "description": d.description,
+                    "params": list(d.params),
+                }
+            )
+        return out
+
+    def search(self, query: str, role: str | None = None, limit: int = 8) -> list[dict[str, Any]]:
+        """Search only items this DAW can actually load: mapped catalog devices, mapped canonical
+        library items, and dynamically indexed local browser items."""
+        cat = load_catalog()
+        lib = load_library()
+        entries: list[tuple[dict[str, Any], list[str], list[str]]] = []
+        for did in self.devices:
+            d = cat[did]
+            entries.append(
+                (
+                    {"device": d.id, "name": d.id, "role": d.role, "kind": "device"},
+                    _tokens(d.id),
+                    _tokens(d.description),
+                )
+            )
+        for iid in self.library:
+            i = lib[iid]
+            row: dict[str, Any] = {"device": i.id, "name": i.name, "role": i.role, "kind": i.kind}
+            if i.base:
+                row["base"] = i.base
+            tag_toks = [tok for tag in i.tags for tok in _tokens(tag)] + _tokens(i.base or "")
+            entries.append((row, _tokens(i.id) + _tokens(i.name), tag_toks))
+        for bi in self.browser.values():
+            row = {"device": bi.id, "name": bi.name, "role": bi.role, "kind": bi.kind}
+            tag_toks = [tok for tag in bi.tags for tok in _tokens(tag)]
+            entries.append((row, _tokens(bi.id) + _tokens(bi.name), tag_toks))
+        return rank_device_entries(entries, query, role=role, limit=limit)
 
     def catalog_device(self, native_name: str) -> str | None:
         for did, e in self.devices.items():
@@ -154,4 +267,5 @@ class DeviceMap:
         return {
             "devices": f"{len(self.devices)}/{len(cat)}",
             "library": f"{len(self.library)}/{len(load_library())}",
+            "browser": len(self.browser),
         }

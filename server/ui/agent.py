@@ -30,7 +30,7 @@ SPACE_MODEL_CHOICES = (
     "meta-llama/Llama-3.3-70B-Instruct",
     "deepseek-ai/DeepSeek-V3-0324",
 )
-DEFAULT_MAX_TOKENS = 4096
+DEFAULT_MAX_TOKENS = 8192
 
 _TOOL_CALL_TAG = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
 _XML_TOOL_CALL_TAG = re.compile(

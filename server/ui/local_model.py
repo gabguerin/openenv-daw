@@ -31,7 +31,7 @@ class LocalModelConfig:
     model_id: str = DEFAULT_LOCAL_HF_MODEL
     adapter_path: str = ""
     temperature: float = 0.6
-    max_tokens: int = 2048
+    max_tokens: int = 8192
     enable_thinking: bool = True
     trust_remote_code: bool = False
 
