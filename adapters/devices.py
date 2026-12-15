@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, cast
 
 import yaml
 from openenv_daw.server.sim.catalog import (
@@ -58,7 +58,7 @@ class BrowserItem:
 
     id: str
     name: str
-    role: str  # "instrument" | "audio_fx"
+    role: Literal["instrument", "audio_fx"]
     kind: str = "preset"  # "preset" | "rack" | "plugin"
     native: str = ""
     locator: str | None = None
@@ -94,10 +94,15 @@ class DeviceMap:
         raw_browser = raw.get("browser") or {}
         if isinstance(raw_browser, dict):
             for bid, b in raw_browser.items():
+                raw_role = str(b["role"])
+                if raw_role not in ("instrument", "audio_fx"):
+                    raise ValueError(
+                        f"device map: browser item {bid!r} has invalid role {raw_role!r}"
+                    )
                 browser[bid] = BrowserItem(
                     id=bid,
                     name=str(b.get("name") or b.get("native") or bid),
-                    role=str(b["role"]),
+                    role=cast(Literal["instrument", "audio_fx"], raw_role),
                     kind=str(b.get("kind") or "preset"),
                     native=str(b.get("native") or b.get("name") or bid),
                     locator=b.get("locator"),

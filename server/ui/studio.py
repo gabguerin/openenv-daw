@@ -621,7 +621,7 @@ def build_daw_studio(
     def select_step(sess, track_choice, evt: gr.EventData):
         sess = need(sess)
         data = getattr(evt, "_data", None) or {}
-        detail = gr.update()
+        detail: Any = gr.update()
         if isinstance(data, dict) and str(data.get("step", "")).isdigit():
             step_i = int(data["step"])
             if sess.mode == "custom":
