@@ -132,8 +132,9 @@ def make_environment_class(
     episode_log: Path | None = None,
 ) -> type:
     """Build an ``environment_factory`` class exposing every tool (plus submit). ``shaped`` scores
-    ``train`` episodes with ``DawRubric(shaped=True)`` while always scoring ``heldout`` episodes
-    with strict ``DawRubric(shaped=False)`` so ``eval_reward`` tracks true benchmark quality."""
+    ``train`` episodes with ``DawRubric(shaped=True)`` while always scoring ``dev`` and ``heldout``
+    episodes with strict ``DawRubric(shaped=False)`` so ``eval_reward`` tracks true benchmark
+    quality."""
     template = build_server(lambda: SimBackend(), on_submit=lambda s, r: {})
     tools = get_server_tools(template)
 
@@ -155,9 +156,10 @@ def make_environment_class(
                 resolved_split = split or task.split
             else:
                 resolved_split = split or "train"
-                task = self.store.sample(resolved_split, next(_SEEDS) if seed is None else seed)
+                gen_split = "train" if resolved_split == "dev" else resolved_split
+                task = self.store.sample(gen_split, next(_SEEDS) if seed is None else seed)
             self.split = resolved_split
-            use_shaped = shaped and self.split != "heldout"
+            use_shaped = shaped and self.split == "train"
             self.episode = Episode(
                 task,
                 max_steps,
@@ -237,23 +239,29 @@ def _signature_similarity(
     return 0.40 * pc_cos + 0.35 * bg_jacc + 0.25 * on_jacc
 
 
+FREE_DIVERSITY_FAMILIES = frozenset(
+    {"melody_in_key", "vague_tonal", "accompany_clip", "vague_sketch"}
+)
+
+
 def make_grpo_group_reward_func(
     *,
-    diversity_weight: float = 0.12,
-    similarity_threshold: float = 0.70,
+    diversity_weight: float = 0.05,
+    similarity_threshold: float = 0.88,
     otc_grace_calls: int = 2,
     otc_floor: float = 0.85,
 ) -> Callable[..., list[float]]:
     """Additive ``train``-only GRPO group reward function combining:
 
     1. **DRA-GRPO / GAPO Intra-Group Symbolic Novelty**: downweights near-duplicate musical
-       rollouts among gate-passing completions for the same ``task_id`` to prevent mode collapse.
+       rollouts among gate-passing completions in mixed groups (``2 <= len(passing) < len(group)``)
+       for open-ended tonal families (``FREE_DIVERSITY_FAMILIES``) only.
     2. **OTC-GRPO Tool-Call Efficiency**: compares ``calls`` against the shortest gate-passing
        rollout in the same ``task_id`` group via a smooth sine multiplier (grace window + floor
        ``otc_floor``), never rewarding fast failure.
 
     All adjustments are clamped so ``base_reward + delta >= PASS_FLOOR`` (passing rollouts never
-    drop below the failing-partial ceiling) and strictly ``0.0`` on ``heldout`` episodes."""
+    drop below the failing-partial ceiling) and strictly ``0.0`` on ``dev``/``heldout`` episodes."""
 
     def grpo_group_reward(
         completions: list[Any],
@@ -269,10 +277,11 @@ def make_grpo_group_reward_func(
         for idx, env in enumerate(environments):
             ep = getattr(env, "episode", None)
             split = getattr(env, "split", "train")
-            if ep is None or ep.score is None or split == "heldout":
+            if ep is None or ep.score is None or split != "train":
                 continue
             groups[ep.task.task_id].append(idx)
 
+        counts_by_family: dict[str, dict[str, int]] = {}
         for indices in groups.values():
             passing = [
                 i for i in indices if environments[i].episode.score.gate_passed
@@ -280,21 +289,29 @@ def make_grpo_group_reward_func(
             if len(passing) < 2:
                 continue
 
-            # 1. DRA-GRPO symbolic diversity over musical passing rollouts
+            family = environments[passing[0]].episode.task.family
+            # 1. DRA-GRPO symbolic diversity only for open-ended tonal families in mixed groups
+            diversity_eligible = (
+                diversity_weight > 0.0
+                and family in FREE_DIVERSITY_FAMILIES
+                and len(passing) < len(indices)
+            )
             sigs: dict[int, tuple[list[float], set[tuple[int, int]], set[int]]] = {}
-            for i in passing:
-                if environments[i].episode.task.music:
-                    sg = _symbolic_signature(environments[i].episode)
-                    if sg is not None:
-                        sigs[i] = sg
+            if diversity_eligible:
+                for i in passing:
+                    if environments[i].episode.task.music:
+                        sg = _symbolic_signature(environments[i].episode)
+                        if sg is not None:
+                            sigs[i] = sg
 
-            # 2. OTC-GRPO minimum passing call count
+            # 2. OTC-GRPO minimum passing call count (preserved for all families & all-pass groups)
             min_calls = min(environments[i].episode.score.calls for i in passing)
 
             for i in passing:
                 ep = environments[i].episode
                 base_r = float(ep.score.reward)
-                delta = 0.0
+                div_delta = 0.0
+                otc_delta = 0.0
 
                 if i in sigs and len(sigs) >= 2:
                     sg_i = sigs[i]
@@ -304,21 +321,33 @@ def make_grpo_group_reward_func(
                         excess = (mean_sim - similarity_threshold) / max(
                             1.0 - similarity_threshold, 1e-6
                         )
-                        delta -= diversity_weight * min(1.0, excess)
+                        div_delta = -diversity_weight * min(1.0, excess)
 
                 calls = ep.score.calls
                 if calls > min_calls + otc_grace_calls:
                     ratio = min(1.0, (calls - (min_calls + otc_grace_calls)) / max(min_calls + 4, 4))
                     # Smooth sine decay from 1.0 down to otc_floor
                     mult = otc_floor + (1.0 - otc_floor) * math.cos(ratio * math.pi / 2.0)
-                    delta -= base_r * (1.0 - mult)
+                    otc_delta = -base_r * (1.0 - mult)
+
+                if div_delta < 0.0 or otc_delta < 0.0:
+                    entry = counts_by_family.setdefault(family, {"diversity": 0, "otc": 0})
+                    if div_delta < 0.0:
+                        entry["diversity"] += 1
+                    if otc_delta < 0.0:
+                        entry["otc"] += 1
 
                 # Never push a passing rollout below PASS_FLOOR
+                delta = div_delta + otc_delta
                 min_delta = min(0.0, PASS_FLOOR - base_r)
                 deltas[i] = round(max(min_delta, delta), 6)
 
+        grpo_group_reward.last_stats = counts_by_family  # type: ignore[attr-defined]
+        if counts_by_family:
+            print("GRPO_GROUP_REWARD", json.dumps(counts_by_family, sort_keys=True), flush=True)
         return deltas
 
+    grpo_group_reward.last_stats = {}  # type: ignore[attr-defined]
     return grpo_group_reward
 
 
@@ -393,7 +422,8 @@ def build_dataset(
                 continue
             tasks.append(t)
     else:
-        tasks = [store.get_task(split, seed_offset + i) for i in range(n)]
+        gen_split = "train" if split == "dev" else split
+        tasks = [store.get_task(gen_split, seed_offset + i) for i in range(n)]
     return [
         {
             "prompt": [
@@ -401,7 +431,7 @@ def build_dataset(
                 {"role": "user", "content": t.intent},
             ],
             "task_id": t.task_id,
-            "split": t.split,
+            "split": "dev" if split == "dev" else t.split,
             "family": t.family,
         }
         for t in tasks
